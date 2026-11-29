@@ -8,7 +8,7 @@ function drawLine(context, x1, y1, x2, y2, color) {
   context.stroke();
 }
 
-export function drawSpectrum(canvas, layout, data, view, power, cursor, selection, channel) {
+export function drawSpectrum(canvas, layout, data, view, power, cursor, selection, channel, monitored) {
   const {width, height, scale, top} = layout;
   const {low, high, dataLow, dataHigh, values, peaks, rejected} = data;
   const {low: powerLow, span: powerSpan} = power;
@@ -29,6 +29,13 @@ export function drawSpectrum(canvas, layout, data, view, power, cursor, selectio
   const span = high - low;
   const x = fraction => left + fraction * (right - left);
   const y = value => bottom - (value - powerLow) / powerSpan * plotHeight;
+  const band = monitored?.visible.map(x);
+
+  if (band) {
+    const [start, end] = band;
+    context.fillStyle = monitored.status ? '#a78bfa10' : '#a78bfa1a';
+    context.fillRect(start, top, end - start, plotHeight);
+  }
 
   context.font = '13px system-ui';
   context.fillStyle = '#a7babd';
@@ -51,6 +58,17 @@ export function drawSpectrum(canvas, layout, data, view, power, cursor, selectio
     const fullBandLabel = hz === low ? '70 MHz' : hz / 1e9 + ' GHz';
     const label = view ? frequencyLabel(hz, span < 20e6) : fullBandLabel;
     context.fillText(label, position, bottom + 22);
+  }
+
+  if (band) {
+    const [start, end] = band;
+    const inset = Math.min(0.5, (end - start) / 2);
+    context.save();
+    if (monitored.status) context.setLineDash([4, 3]);
+    drawLine(context, start, top + 0.5, end, top + 0.5, '#c1a9ffb0');
+    if (monitored.startVisible) drawLine(context, start + inset, top, start + inset, bottom, '#c1a9ff80');
+    if (monitored.endVisible) drawLine(context, end - inset, top, end - inset, bottom, '#c1a9ff80');
+    context.restore();
   }
 
   const passband = channelPassband(channel, low, high);

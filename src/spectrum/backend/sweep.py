@@ -2,19 +2,22 @@
 import threading
 import time
 from collections import defaultdict, deque
+from dataclasses import replace
 
 import numpy as np
 
+from .band_monitor import AIRBAND_RANGE, BandMonitor, DemoAirband
 from .demodulation import DemoStereo, demo_iq
 from .fpga_sweep import BandSweep
 from .listening import ChannelTap, IQCapture, Listening
 from .receiver import Demo, Receiver, spectrum_power
 from .sweep_plan import (
     BINS_PER_OVERVIEW, DETAIL_WIDTH, FFT_SIZE, HIGH, LOW,
-    captures, continuous_plan, fixed_tuning_spans, focus_clock, offset_hop_plan, scan_range,
+    FIXED_TUNING_RATE, captures, continuous_plan, fixed_tuning_spans, focus_clock, offset_hop_plan, scan_range,
 )
 
 DEMO_CAPTURE_RATE = 2.4e6
+DEMO_AIRBAND_RATE = 24e6
 PEAK_BUCKET_SECONDS = 0.2
 CONTINUOUS_UPDATE_SECONDS = 0.04
 CLOCK_SETTLE_SECONDS = 0.25
@@ -45,9 +48,12 @@ class RecentPeaks:
 
 
 class Sweep:
-    def __init__(self, args):
+    def __init__(self, args, transcriber=None):
         self.args = args
         self.listening = Listening()
+        self.band_monitor = BandMonitor(
+            args.demo or getattr(args, "rate", FIXED_TUNING_RATE / 1e6) * 1e6 == FIXED_TUNING_RATE, transcriber,
+        )
         self._focus_state = (None, 0.0)
         self.navigation_lock = threading.Lock()
         self.navigation_revision = 0
@@ -84,6 +90,11 @@ class Sweep:
     def clock_is_settling(self, radio, focus, changed_at):
         return (time.monotonic() < changed_at + CLOCK_SETTLE_SECONDS
                 and focus_clock(focus, radio.rate, radio.base_clock) != radio.master_clock)
+
+    def acquisition_target(self):
+        session = self.band_monitor.session
+        focus, changed_at = self._focus_state
+        return (AIRBAND_RANGE if session is not None else focus), changed_at, session
 
     def run(self):
         receiver = None
@@ -146,12 +157,17 @@ class Sweep:
                         self.recent_peaks = RecentPeaks()
                         self.shifted_peaks.clear()
                     self.capture_averages = averages
-                focus, changed_at = self._focus_state
+                target = self.acquisition_target()
+                focus, changed_at, band_session = target
                 if focus is None and self.recent_peaks.region is not None:
                     self.recent_peaks = RecentPeaks()
                 plan = None
                 if not self.args.demo:
                     plan = continuous_plan(focus, rf.rate, rf.bandwidth, rf.base_clock)
+                    if plan is not None and band_session is not None:
+                        # The midpoint is halfway between grid carriers, giving
+                        # the two nearest channels equal clearance from DC.
+                        plan = replace(plan, center=sum(AIRBAND_RANGE) / 2)
                     clock = plan.master_clock if plan else rf.base_clock
                     if clock != rf.master_clock:
                         delay = changed_at + CLOCK_SETTLE_SECONDS - time.monotonic()
@@ -159,12 +175,12 @@ class Sweep:
                             time.sleep(delay)
                             continue
                         with self.navigation_lock:
-                            if self._focus_state != (focus, changed_at):
+                            if self.acquisition_target() != target:
                                 continue
                         receiver.change_clock(clock, plan.rate if plan else rf.rate)
                         self.capture_bandwidth = rf.stream_bandwidth
                         self.master_clock = rf.master_clock
-                demo_continuous = self.args.demo and focus and focus[1] - focus[0] <= 2e6
+                demo_continuous = self.args.demo and (band_session is not None or (focus and focus[1] - focus[0] <= 2e6))
                 image_region = ((focus, self.capture_antenna, self.capture_gain, averages)
                                 if plan is None and self.image_reject_available
                                 and self.image_reject_requested else None)
@@ -174,7 +190,7 @@ class Sweep:
                     self.recent_peaks = RecentPeaks()
                     self.shifted_peaks.clear()
                 if demo_continuous:
-                    self.demo_continuous(receiver, focus, averages)
+                    self.demo_continuous(receiver, focus, averages, band_session)
                 elif plan is None:
                     if not self.args.demo:
                         rf.set_stream_rate(rf.rate)
@@ -188,7 +204,7 @@ class Sweep:
                     if self.scan(receiver, focus, paired, layout, leg):
                         self.cache_detail()
                 else:
-                    self.continuous(receiver, focus, plan, gain, averages, antenna)
+                    self.continuous(receiver, focus, plan, gain, averages, antenna, band_session)
             except Exception as error:
                 self.listening.interrupt()
                 self.snapshot = dict(self.snapshot, error=str(error), progress=0, rx_overload=None)
@@ -240,10 +256,10 @@ class Sweep:
                      image_leg=leg, image_detail=image_detail, rx_overload=self.snapshot["rx_overload"])
         return True
 
-    def demo_continuous(self, receiver, focus, averages):
-        rate = DEMO_CAPTURE_RATE
+    def demo_continuous(self, receiver, focus, averages, band_session=None):
+        rate = DEMO_AIRBAND_RATE if band_session is not None else DEMO_CAPTURE_RATE
         center = sum(focus) / 2
-        fft_size = 8192
+        fft_size = 16384 if band_session is not None else 8192
         fft_window = np.hanning(fft_size)
         fft_sum = fft_window.sum()
         count = fft_size * averages
@@ -256,11 +272,18 @@ class Sweep:
         sample_index = windows = 0
         next_update = 0
         stereo = DemoStereo(center, rate)
-        with ChannelTap(self.listening, capture) as tap:
-            while self.focus == focus:
+        airband = DemoAirband(rate, count, receiver.random) if band_session is not None else None
+        with self.band_monitor.tap(capture, band_session) as band, ChannelTap(self.listening, capture, band) as tap:
+            while True:
+                requested_focus, _, requested_session = self.acquisition_target()
+                if requested_focus != focus or requested_session != band_session:
+                    break
                 deadline += count / rate
                 time.sleep(max(0, deadline - time.monotonic()))
-                samples = demo_iq(center, rate, sample_index, count, receiver.random, stereo)
+                if airband is not None:
+                    samples = airband.samples(sample_index, count)
+                else:
+                    samples = demo_iq(center, rate, sample_index, count, receiver.random, stereo)
                 sample_index += count
                 tap.push(samples)
                 power = spectrum_power(samples, fft_window, fft_sum)
@@ -275,7 +298,7 @@ class Sweep:
                     self.cache_detail()
                     next_update = now + CONTINUOUS_UPDATE_SECONDS
 
-    def continuous(self, receiver, focus, plan, gain, averages, antenna):
+    def continuous(self, receiver, focus, plan, gain, averages, antenna, band_session=None):
         radio = receiver.receiver if isinstance(receiver, BandSweep) else receiver
         stream_rate, fft_size = plan.rate, plan.fft_size
         radio.set_stream_rate(stream_rate)
@@ -317,12 +340,14 @@ class Sweep:
         radio.set_fft_size(fft_size, averages)
         half = min(stream_rate, radio.stream_bandwidth) / 2
         capture = IQCapture(actual, stream_rate, (max(LOW, actual - half), min(HIGH, actual + half)), focus, antenna)
-        with ChannelTap(self.listening, capture) as tap:
+        with self.band_monitor.tap(capture, band_session) as band, ChannelTap(self.listening, capture, band) as tap:
             radio.start_continuous()
             try:
                 while (self.requested_antenna == antenna and self.requested_gain == gain
                        and self.requested_averages == averages):
-                    requested_focus, changed_at = self._focus_state
+                    requested_focus, changed_at, requested_session = self.acquisition_target()
+                    if requested_session != band_session:
+                        break
                     if requested_focus != focus and not self.clock_is_settling(radio, requested_focus, changed_at):
                         break
                     if not radio.receive(actual, continuous=True, tap=tap):

@@ -18,6 +18,14 @@ export function fetchAcarsLog(signal) {
   return fetchJson('/api/listen/acars', {signal});
 }
 
+export function fetchBandTimeline(signal) {
+  return fetchJson('/api/band-monitor', {signal});
+}
+
+export function deleteBandTimeline() {
+  return fetchJson('/api/band-monitor', {method: 'DELETE'});
+}
+
 export function writeReceiverSetting(setting, value, signal) {
   return fetchJson('/api/' + setting, {
     method: 'POST',
@@ -27,13 +35,21 @@ export function writeReceiverSetting(setting, value, signal) {
   });
 }
 
-export async function writeChannelSetting(value) {
-  const response = await fetch('/api/listen', {
+async function configureReceiver(path, value, failure) {
+  const response = await fetch(path, {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(value),
   });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || 'Channel request failed');
+  if (!response.ok) throw new Error(result.error || failure);
   return result;
+}
+
+export function writeChannelSetting(value) {
+  return configureReceiver('/api/listen', value, 'Channel request failed');
+}
+
+export function writeBandMonitor(value) {
+  return configureReceiver('/api/band-monitor', value, 'Band Monitor request failed');
 }
 
 /** A null result means the four-frame server cache already evicted this sweep. */

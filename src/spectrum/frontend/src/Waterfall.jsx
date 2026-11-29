@@ -61,7 +61,7 @@ function ColorRange({limits, setLimits, autoRange, canAutoRange}) {
   );
 }
 
-export function Waterfall({shown, data, view, frozen, gestures, channel}) {
+export function Waterfall({shown, data, view, frozen, gestures, channel, monitored}) {
   const canvas = useRef(null);
   const rows = useRef(null);
   const renderer = useRef(null);
@@ -89,8 +89,10 @@ export function Waterfall({shown, data, view, frozen, gestures, channel}) {
   }, [low, high]);
 
   useLayoutEffect(() => {
-    renderer.current.addCapture(shown, data, view, frozen);
-  }, [shown, data, view, frozen]);
+    // Band Monitor pins acquisition while the user moves the displayed window.
+    const captureFocus = monitored && shown?.continuous ? [monitored.start, monitored.end] : view;
+    renderer.current.addCapture(shown, data, captureFocus, frozen);
+  }, [shown, data, view, frozen, monitored]);
 
   function autoRange() {
     const signal = renderer.current.signalLevels();
@@ -113,9 +115,12 @@ export function Waterfall({shown, data, view, frozen, gestures, channel}) {
         <canvas
           id="waterfall" ref={canvas} width={1024} height={160} role="img" tabIndex={0}
           aria-label="History of received power across the frequencies shown in the spectrum plot"
-          aria-describedby="frequency-keys"
+          aria-describedby={monitored ? 'frequency-keys band-monitor-range-label' : 'frequency-keys'}
           {...gestures.surfaceHandlers('waterfall')}
         />
+        {monitored && <div className="band-monitor-waterfall-range" aria-hidden="true"
+          data-start-edge={monitored.startVisible} data-end-edge={monitored.endVisible} data-pending={Boolean(monitored.status)}
+          style={{left: `${100 * monitored.visible[0]}%`, width: `${100 * (monitored.visible[1] - monitored.visible[0])}%`}} />}
         {passband && <div className="channel-waterfall-passband" aria-hidden="true"
           style={{left: `${100 * passband[0]}%`, width: `${100 * (passband[1] - passband[0])}%`}} />}
       </div>

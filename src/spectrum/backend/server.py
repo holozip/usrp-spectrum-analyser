@@ -9,6 +9,7 @@ from .bookmarks import BookmarkStore, default_bookmark_path
 from .dashboard_http import DashboardHandler
 from .receiver import DEFAULT_AVERAGES, MAX_AVERAGES, MAX_RATE, RX_ANTENNAS, RX_PORTS
 from .sweep import Sweep
+from .transcription import WhisperTranscriber
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DASHBOARD = REPO_ROOT / "build/spectrum"
@@ -75,7 +76,7 @@ def main():
         parser.error(f"cannot open bookmark storage: {error}")
     try:
         with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
-            sweep = Sweep(args)
+            sweep = Sweep(args, WhisperTranscriber.discover(REPO_ROOT / "build/transcription"))
             Handler.bookmark_store = bookmarks
             Handler.receiver_state = sweep
             print(f"Spectrum dashboard: http://127.0.0.1:{server.server_port}", flush=True)

@@ -5,6 +5,7 @@ from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
+from .band_monitor import AIRBAND_PRESET, AIRBAND_RANGE
 from .bookmarks import BookmarkAPI
 from .listening import CaptureUnavailable, bookmark_tune, validate_tune
 from .receiver import MAX_AVERAGES
@@ -35,6 +36,15 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
             self.reply_json(200, self.receiver_state.listening.acars_log())
         elif self.path in ("/api/listen/audio", "/api/listen/iq"):
             self.stream_channel(iq=self.path.endswith("/iq"))
+        elif path == "/api/band-monitor":
+            self.reply_json(200, self.receiver_state.band_monitor.timeline())
+        elif path.startswith("/api/band-monitor/audio/") and path.endswith(".wav"):
+            clip_id = path.removeprefix("/api/band-monitor/audio/").removesuffix(".wav")
+            audio = self.receiver_state.band_monitor.audio(clip_id)
+            if audio is None:
+                self.send_error(404)
+            else:
+                self.reply("audio/wav", audio)
         elif self.path == "/api/gain-stages":
             self.reply("application/json", self.gain_stage_data)
         elif path.startswith("/api/detail/"):
@@ -49,10 +59,18 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
             return
         if self.path == "/api/listen":
             self.configure_listening()
+        elif self.path == "/api/band-monitor":
+            self.configure_band_monitor()
         elif self.path in ("/api/focus", "/api/antenna", "/api/gain", "/api/averages", "/api/image-reject"):
             self.configure_sweep()
         else:
             self.send_error(404)
+
+    def do_DELETE(self):
+        if self.path == "/api/band-monitor":
+            self.reply_json(200, self.receiver_state.band_monitor.clear_timeline())
+        else:
+            super().do_DELETE()
 
     def serve_index(self):
         try:
@@ -77,6 +95,7 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
             frame["navigation_revision"] = sweep.navigation_revision
             frame["bookmark_channel"] = sweep.bookmark_channel
             frame["listen"] = sweep.listening.snapshot()
+            frame["band_monitor"] = sweep.band_monitor.snapshot()
         frame["peaks"] = bool(snapshot["peak_detail"])
         frame["image_reject_available"] = sweep.image_reject_available
         frame["image_reject_requested"] = sweep.image_reject_requested
@@ -151,9 +170,29 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
             if full:
                 sweep.focus = None
             try:
-                state = sweep.listening.configure(request, sweep.focus)
+                state = sweep.listening.configure(request, sweep.acquisition_target()[0])
             except CaptureUnavailable as error:
                 return self.reply_json(409, {"error": str(error)})
+            state["survey_focus"] = sweep.focus
+        return self.reply_json(200, state)
+
+    def configure_band_monitor(self):
+        sweep = self.receiver_state
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if self.headers.get_content_type() != "application/json" or not 0 < length <= 128:
+                raise ValueError
+            value = json.loads(self.rfile.read(length))
+            if value is not None and value != {"preset": AIRBAND_PRESET}:
+                raise ValueError
+        except (ValueError, UnicodeError, RecursionError):
+            return self.reply_json(400, {"error": "Expected the civil-vhf-airband preset or null"})
+        if value is not None and not sweep.band_monitor.available:
+            return self.reply_json(503, {"error": "Band Monitor requires SciPy and the default 56 MS/s receiver setup"})
+        with sweep.navigation_lock:
+            state = sweep.band_monitor.configure(AIRBAND_PRESET if value else None)
+            if state["enabled"]:
+                sweep.focus = AIRBAND_RANGE
             state["survey_focus"] = sweep.focus
         return self.reply_json(200, state)
 

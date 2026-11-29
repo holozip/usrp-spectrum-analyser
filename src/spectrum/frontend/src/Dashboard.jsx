@@ -10,8 +10,11 @@ import {useBookmarks} from './useBookmarks.js';
 import {observeBookmarkNavigation} from './bookmarkNavigation.js';
 import {newBookmarkDraft} from './bookmarkSelection.js';
 import {ChannelPanel} from './ChannelPanel.jsx';
+import {BandMonitorPanel} from './BandMonitorPanel.jsx';
 import {bookmarkChannelSetting} from './channelSettings.js';
+import {writeBandMonitor} from './receiverApi.js';
 import {useChannelReceiver} from './useChannelReceiver.js';
+import {useBandPlayback} from './useBandPlayback.js';
 
 function connectionStatus(latest, frozen, disconnected) {
   if (disconnected) return 'Disconnected · Retrying';
@@ -55,7 +58,8 @@ function detailStatus({latest, shown, frozen, view}, antenna, gain, averages, im
   }
   if (gain.pendingValue !== null || (!latest.demo && latest.gain != null
       && latest.gain !== Math.trunc(latest.requested_gain))) return 'Applying RX gain…';
-  if (latest.number && !frozen && !latest.listen?.settings && !sameRange(latest.capture_focus, view)) {
+  if (latest.number && !frozen && !latest.listen?.settings && !latest.band_monitor?.enabled
+      && !sameRange(latest.capture_focus, view)) {
     return 'Updating frequency range…';
   }
   if (averages.pendingValue !== null || (latest.fft_averages != null
@@ -73,9 +77,12 @@ export default function Dashboard() {
   const [localView, previewRange] = useState(undefined);
   const sweep = useSweep(localView);
   const {latest, shown, view, frozen, disconnected, toggleFreeze, confirmSetting} = sweep;
-  const channel = useChannelReceiver(latest?.listen, confirmSetting, view, latest?.focus);
+  const band = latest?.band_monitor;
+  const bandPlayback = useBandPlayback(band?.revision, band?.archive_id);
+  const channel = useChannelReceiver(latest?.listen, confirmSetting, view, band?.enabled ? band.range_hz : latest?.focus);
   const focus = useFocusRequest();
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  const [bandOpen, setBandOpen] = useState(false);
   const [selectedBookmarks, setSelectedBookmarks] = useState(null);
   const [bookmarkDraft, setBookmarkDraft] = useState(null);
   const [bookmarkBusy, setBookmarkBusy] = useState(false);
@@ -85,6 +92,7 @@ export default function Dashboard() {
   const localNavigation = useRef(0);
   const bookmarksToggle = useRef(null);
   const channelToggle = useRef(null);
+  const bandToggle = useRef(null);
   const revision = latest?.navigation_revision;
   const receiverFocus = latest?.focus;
   const cancelFocusDelay = focus.cancelDelay;
@@ -140,6 +148,15 @@ export default function Dashboard() {
       confirmSetting('focus', result.survey_focus);
       previewRange(result.survey_focus);
     }
+  }
+
+  async function configureBand(enabled) {
+    const started = ++localNavigation.current;
+    await focus.settle();
+    const result = await writeBandMonitor(enabled ? {preset: band.preset} : null);
+    confirmSetting('band_monitor', result);
+    confirmSetting('focus', result.survey_focus);
+    if (enabled && started === localNavigation.current) previewRange(result.survey_focus);
   }
 
   function listenToBookmark(bookmark) {
@@ -201,6 +218,11 @@ export default function Dashboard() {
     channelToggle.current?.focus();
   }
 
+  function closeBand() {
+    setBandOpen(false);
+    bandToggle.current?.focus();
+  }
+
   function editBookmark(bookmark = null, selecting = false) {
     const range = view ?? FULL_RANGE;
     setBookmarkDraft({...newBookmarkDraft(bookmark, (range[0] + range[1]) / 2), selecting: selecting || Boolean(bookmark)});
@@ -232,23 +254,35 @@ export default function Dashboard() {
         canReset={!channel.pending && (channel.active || view !== null || Boolean(focus.error))}
         resetRange={() => channel.active ? stopListening(true) : commitRange(null)}
       />
-      <div className={'spectrum-workspace' + (bookmarksOpen ? ' bookmarks-open' : '') + (channel.open ? ' channel-open' : '')}>
+      <div className={'spectrum-workspace' + (bookmarksOpen ? ' bookmarks-open' : '')
+        + (channel.open || bandOpen ? ' receiver-panel-open' : '')}>
       <SpectrumPanel
         latest={latest} shown={shown} view={view} frozen={frozen} status={connectionStatus(latest, frozen, disconnected)}
         toggleFreeze={toggleFreeze} previewRange={previewRange} commitRange={commitRange}
         cancelFocusDelay={focus.cancelDelay} image={image}
         channel={channel.active || channel.open ? channel : null}
+        bandMonitor={disconnected ? null : band}
+        bandTimeline={bandPlayback.timeline}
+        playingBandClip={bandPlayback.playing}
+        replayBandClip={clip => {
+          bandPlayback.replay(clip);
+          setBandOpen(true);
+        }}
         channelTools={channel.state && {open: channel.open, buttonRef: channelToggle,
           toggle: () => channel.open ? closeChannel() : channel.setOpen(true), disabled: !channel.state.available,
           title: channel.state.available ? undefined : 'Install SciPy on the receiver to enable channels'}}
+        bandTools={band && {open: bandOpen, buttonRef: bandToggle,
+          toggle: () => bandOpen ? closeBand() : setBandOpen(true)}}
         bookmarks={bookmarksOpen ? bookmarks.bookmarks : null}
         bookmarkTools={{open: bookmarksOpen, toggle: () => bookmarksOpen ? closeBookmarks() : setBookmarksOpen(true),
           buttonRef: bookmarksToggle, select: () => bookmarkDraft ? changeBookmarkDraft({selecting: true}) : editBookmark(null, true)}}
         bookmarkSelection={bookmarkSelection}
         bookmarkActions={bookmarkActions}
       />
-      {(channel.open || bookmarksOpen) && <div className="receiver-sidebar">
+      {(channel.open || bookmarksOpen || band) && <div className="receiver-sidebar" hidden={!channel.open && !bookmarksOpen && !bandOpen}>
       {channel.open && <ChannelPanel receiver={channel} stop={() => stopListening()} close={closeChannel} />}
+      {band && <BandMonitorPanel state={band} demo={latest.demo} configure={configureBand}
+        close={closeBand} open={bandOpen} playback={bandPlayback} />}
       {bookmarksOpen && <BookmarkPanel store={bookmarks} close={closeBookmarks}
         draft={bookmarkDraft} changeDraft={changeBookmarkDraft} edit={editBookmark} cancelDraft={() => setBookmarkDraft(null)}
         actions={bookmarkActions} listen={channel.state?.available ? listenToBookmark : null}

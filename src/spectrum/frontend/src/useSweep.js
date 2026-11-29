@@ -39,7 +39,7 @@ export function useSweep(localView) {
   const frozen = state.frozenFrame !== undefined;
 
   const pollDelay = useEffectEvent(() => {
-    if ((view || state.latest?.listen?.settings) && !frozen) {
+    if ((view || state.latest?.listen?.settings || state.latest?.band_monitor?.enabled) && !frozen) {
       return clamp((state.latest?.seconds || 0.08) * 500, 40, 350);
     }
     return 350;

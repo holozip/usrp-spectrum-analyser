@@ -273,9 +273,10 @@ class Listening:
 class ChannelTap:
     """Copy IQ for the audio worker without blocking the spectrum capture loop."""
 
-    def __init__(self, listening, capture):
+    def __init__(self, listening, capture, band=None):
         self.listening = listening
         self.capture = capture
+        self.band = band
         self.count = round(capture.rate_hz * 0.02)
         self.queue = Queue(maxsize=4)
         self.stopping = threading.Event()
@@ -298,6 +299,8 @@ class ChannelTap:
             self.thread.join()
 
     def push(self, samples):
+        if self.band is not None:
+            self.band.push(samples)
         request, capture, revision, epoch = self.listening.read_settings(for_audio=True)
         if request is None or capture is not self.capture or not capture.contains(request):
             return
@@ -323,6 +326,8 @@ class ChannelTap:
                 self.filled = 0
 
     def gap(self):
+        if self.band is not None:
+            self.band.gap()
         if self.listening.read_settings()[0] is not None:
             self.listening.interrupt()
 

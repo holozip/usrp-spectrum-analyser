@@ -95,7 +95,7 @@ export function createWaterfallCanvas(canvas, container, onSignalAvailability) {
     return {noiseFloor: sorted[Math.floor(last / 4)], peak: sorted[last]};
   }
 
-  function addCapture(frame, data, view, frozen) {
+  function addCapture(frame, data, captureFocus, frozen) {
     if (!frame?.number) return;
     const {low, high, dataLow, dataHigh, leg, values} = data;
     const key = [low, high, dataLow, dataHigh, frame.antenna, frame.gain, frame.fft_averages, leg].join('/');
@@ -106,7 +106,7 @@ export function createWaterfallCanvas(canvas, container, onSignalAvailability) {
       captureKey = key;
       lastFrame = undefined;
     }
-    if (!values.length || frozen || !sameRange(frame.capture_focus, view) || lastFrame === frame.number) {
+    if (!values.length || frozen || !sameRange(frame.capture_focus, captureFocus) || lastFrame === frame.number) {
       if (!count) updateSignalAvailability(false);
       return;
     }

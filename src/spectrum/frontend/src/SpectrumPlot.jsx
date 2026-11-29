@@ -1,9 +1,10 @@
 import {useLayoutEffect, useRef, useState} from 'react';
 import {useChartWheel, watchPixelRatio, wheelZoom} from './chartEvents.js';
 import {drawSpectrum} from './drawSpectrum.js';
-import {clamp, DEFAULT_POWER, frequencyLabel, LEFT_MARGIN} from './spectrumData.js';
+import {AIRBAND_TITLE, clamp, DEFAULT_POWER, frequencyLabel, LEFT_MARGIN, RIGHT_MARGIN} from './spectrumData.js';
 import {BookmarkFlags} from './BookmarkFlags.jsx';
 import {BookmarkSelection} from './BookmarkSelection.jsx';
+import {BandMonitorMarkers} from './BandMonitorMarkers.jsx';
 
 const MIN_POWER = -160;
 const MAX_POWER = 20;
@@ -95,7 +96,10 @@ function PowerAxis({layout, power, setPower, clearCursor}) {
   );
 }
 
-export function SpectrumPlot({toolsRef, data, view, gestures, bookmarks, bookmarkActions, bookmarkSelection, channel}) {
+export function SpectrumPlot({
+  toolsRef, data, view, gestures, bookmarks, bookmarkActions, bookmarkSelection, channel, monitored,
+  bandTimeline, activeBandFrequencies, playingBandClip, replayBandClip,
+}) {
   const plot = useRef(null);
   const [power, setPower] = useState(DEFAULT_POWER);
   const [layout, setLayout] = useState({width: 0, height: 0, scale: 1, top: 0});
@@ -124,8 +128,8 @@ export function SpectrumPlot({toolsRef, data, view, gestures, bookmarks, bookmar
 
   const {cursor, selection} = gestures;
   useLayoutEffect(() => {
-    drawSpectrum(plot.current, layout, data, view, power, cursor, selection, channel);
-  }, [layout, data, view, power, cursor, selection, channel]);
+    drawSpectrum(plot.current, layout, data, view, power, cursor, selection, channel, monitored);
+  }, [layout, data, view, power, cursor, selection, channel, monitored]);
 
   useChartWheel(plot, event => {if (!bookmarkSelection) gestures.wheel(event, true);});
   const fine = data.high - data.low < 20e6;
@@ -138,14 +142,26 @@ export function SpectrumPlot({toolsRef, data, view, gestures, bookmarks, bookmar
         role="img"
         tabIndex={0}
         aria-label={'Received power in dBFS across ' + band}
-        aria-describedby="frequency-keys"
+        aria-describedby={monitored ? 'frequency-keys band-monitor-range-label' : 'frequency-keys'}
         {...(bookmarkSelection ? {onKeyDown: event => {
           if (event.key === 'Escape') bookmarkSelection.cancel();
         }} : gestures.surfaceHandlers('spectrum'))}
       />
       <PowerAxis layout={layout} power={power} setPower={setPower} clearCursor={() => gestures.setCursor(null)} />
+      {monitored && <div className="band-monitor-plot-label" style={{
+        top: layout.top + 7, left: LEFT_MARGIN, right: RIGHT_MARGIN,
+        '--band-midpoint': `${50 * (monitored.visible[0] + monitored.visible[1])}%`,
+      }}>
+        <span id="band-monitor-range-label">
+          <strong>{AIRBAND_TITLE}</strong>
+          <span>{monitored.start / 1e6}–{monitored.end / 1e6} MHz</span>
+          {monitored.status && <span>{monitored.status}</span>}
+        </span>
+      </div>}
       {bookmarks && <BookmarkFlags bookmarks={bookmarks} data={data} layout={layout} power={power}
         inspect={bookmarkActions.inspect} tune={bookmarkActions.tune} tuneDisabled={bookmarkActions.tuneDisabled} />}
+      <BandMonitorMarkers layout={layout} data={data} monitoring={Boolean(monitored)}
+        timeline={bandTimeline} active={activeBandFrequencies} playing={playingBandClip} replay={replayBandClip} />
       {bookmarkSelection && <BookmarkSelection {...bookmarkSelection} data={data} layout={layout} />}
     </>
   );

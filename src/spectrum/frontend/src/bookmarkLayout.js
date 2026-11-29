@@ -1,49 +1,100 @@
 import {clamp, LEFT_MARGIN, RIGHT_MARGIN} from './spectrumData.js';
 
-/** Match the selected displayed trace, not the separate peak-hold array. */
-export function bookmarkAnchor(bookmark, data, layout, power) {
+const LABEL_HEIGHT = 22;
+const LABEL_GAP = 6;
+const TAIL_GAP = 14;
+
+function bookmarkPower(hz, {dataLow, dataHigh, values}) {
+  if (hz < dataLow || hz > dataHigh || dataHigh <= dataLow || !values.length) return null;
+  const bin = Math.min(Math.floor((hz - dataLow) / (dataHigh - dataLow) * values.length), values.length - 1);
+  return Number.isFinite(values[bin]) ? values[bin] : null;
+}
+
+export function smoothBookmarkPowers(bookmarks, data, previous) {
+  const oldData = previous?.data;
+  const sameTrace = oldData && oldData.dataLow === data.dataLow && oldData.dataHigh === data.dataHigh
+    && oldData.values.length === data.values.length && oldData.leg === data.leg;
+  const nextFrame = oldData?.values !== data.values;
+  const powers = new Map();
+  for (const {frequency_hz: hz} of bookmarks) {
+    if (powers.has(hz)) continue;
+    const measured = bookmarkPower(hz, data);
+    if (measured == null) continue;
+    const last = sameTrace ? previous.powers.get(hz) : undefined;
+    if (last === undefined) {
+      powers.set(hz, measured);
+    } else {
+      const change = measured - last;
+      powers.set(hz, nextFrame && Math.abs(change) > 1.5 ? last + change * 0.25 : last);
+    }
+  }
+  return powers;
+}
+
+/** Use the selected trace for power and keep the tail on the exact frequency. */
+export function bookmarkAnchor(bookmark, data, layout, power, powers) {
   const {frequency_hz: hz} = bookmark;
-  const {low, high, dataLow, dataHigh, values} = data;
+  const {low, high} = data;
   if (!Number.isFinite(hz) || hz < low || hz > high || high <= low) return null;
   const bottom = layout.height - 34;
-  const bin = clamp(Math.floor((hz - dataLow) / (dataHigh - dataLow) * values.length), 0, values.length - 1);
-  const value = hz >= dataLow && hz <= dataHigh ? values[bin] : undefined;
+  const measured = bookmarkPower(hz, data);
+  const level = powers?.get(hz) ?? measured;
+  const fraction = level == null ? 0 : clamp((level - power.low) / power.span, 0, 1);
   return {...bookmark,
     x: LEFT_MARGIN + (hz - low) / (high - low) * (layout.width - LEFT_MARGIN - RIGHT_MARGIN),
-    y: Number.isFinite(value) ? clamp(bottom - (value - power.low) / power.span * (bottom - layout.top), layout.top, bottom) : bottom,
-    power: Number.isFinite(value) ? value : null,
+    y: bottom - fraction * (bottom - layout.top),
+    power: measured,
   };
 }
 
-/** Bounded grid cells guarantee non-overlap; dense neighbours share an explicit flag.
- * Each member keeps its own exact-frequency anchor, even in an overflow group.
- */
-export function placeBookmarkFlags(bookmarks, data, layout, power) {
-  const left = LEFT_MARGIN;
-  const width = layout.width - LEFT_MARGIN - RIGHT_MARGIN;
-  const height = layout.height - 34 - layout.top;
-  if (width < 1 || height < 24) return [];
-  const anchors = bookmarks.map(bookmark => bookmarkAnchor(bookmark, data, layout, power))
+function nearestFlagTop(preferred, top, bottom, blocked) {
+  blocked.sort((a, b) => a.top - b.top);
+  // Prefer the space above when two slots are nearly equidistant.
+  const distance = candidate => Math.abs(candidate - preferred) + (candidate > preferred ? LABEL_GAP : 0);
+  let start = top;
+  let best = null;
+  for (const interval of [...blocked, {top: bottom, bottom}]) {
+    const end = Math.min(bottom, interval.top) - LABEL_HEIGHT;
+    if (end >= start) {
+      const candidate = clamp(preferred, start, end);
+      if (best == null || distance(candidate) < distance(best)) best = candidate;
+    }
+    start = Math.max(start, interval.bottom);
+  }
+  return best;
+}
+
+/** Pack each label near its signal and let nearby bookmarks share a flag when space runs out. */
+export function placeBookmarkFlags(bookmarks, data, layout, power, powers) {
+  const plotRight = layout.width - RIGHT_MARGIN;
+  const plotBottom = layout.height - 34;
+  const plotWidth = plotRight - LEFT_MARGIN;
+  if (plotWidth < 1 || plotBottom - layout.top < LABEL_HEIGHT) return [];
+  const anchors = bookmarks.map(bookmark => bookmarkAnchor(bookmark, data, layout, power, powers))
     .filter(Boolean).sort((a, b) => a.x - b.x || a.id.localeCompare(b.id));
-  if (!anchors.length) return [];
-  const gap = 6;
-  const labelWidth = Math.min(156, width);
-  const columns = Math.max(1, Math.floor((width + gap) / (labelWidth + gap)));
-  const rows = Math.max(1, Math.min(3, Math.floor(height * 0.45 / 28)));
-  const capacity = columns * rows;
-  const groupSize = Math.ceil(anchors.length / capacity);
-  const groups = [];
-  for (let index = 0; index < anchors.length; index += groupSize) groups.push(anchors.slice(index, index + groupSize));
-  const usedColumns = Math.min(columns, groups.length);
-  const cellWidth = (width + gap) / usedColumns;
-  return groups.map((members, index) => {
-    const column = index % usedColumns;
-    const row = Math.floor(index / usedColumns);
-    const centre = members.reduce((sum, member) => sum + member.x, 0) / members.length;
-    const cellLeft = left + column * cellWidth;
-    return {members, width: labelWidth, height: 22,
-      left: clamp(centre - labelWidth / 2, cellLeft, Math.min(left + width - labelWidth, cellLeft + cellWidth - gap - labelWidth)),
-      top: layout.top + row * 28,
-    };
-  });
+  const width = Math.min(156, Math.max(108, plotWidth / 2 - TAIL_GAP), plotWidth);
+  const flags = [];
+  for (const anchor of anchors) {
+    const spaceLeft = anchor.x - LEFT_MARGIN;
+    const spaceRight = plotRight - anchor.x;
+    const fitsBeside = Math.max(spaceLeft, spaceRight) >= width + TAIL_GAP;
+    const left = fitsBeside
+      ? (spaceLeft > spaceRight ? anchor.x - width - TAIL_GAP : anchor.x + TAIL_GAP)
+      : clamp(anchor.x - width / 2, LEFT_MARGIN, plotRight - width);
+    const preferred = fitsBeside ? anchor.y - LABEL_HEIGHT / 2 : anchor.y - TAIL_GAP - LABEL_HEIGHT;
+    const labels = flags.filter(flag => flag.left < left + width + LABEL_GAP && flag.left + flag.width + LABEL_GAP > left)
+      .map(flag => ({top: flag.top - LABEL_GAP, bottom: flag.top + flag.height + LABEL_GAP}));
+    const markers = anchors.filter(member => member.x >= left - LABEL_GAP && member.x <= left + width + LABEL_GAP)
+      .map(member => ({top: member.y - LABEL_GAP, bottom: member.y + LABEL_GAP}));
+    const top = nearestFlagTop(preferred, layout.top, plotBottom, [...labels, ...markers])
+      ?? nearestFlagTop(preferred, layout.top, plotBottom, labels);
+    if (top != null) {
+      flags.push({members: [anchor], left, top, width, height: LABEL_HEIGHT});
+      continue;
+    }
+    const distance = flag => Math.abs(flag.members[0].x - anchor.x);
+    const nearest = flags.reduce((best, flag) => distance(flag) < distance(best) ? flag : best);
+    nearest.members.push(anchor);
+  }
+  return flags;
 }
