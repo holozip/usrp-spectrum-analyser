@@ -4,42 +4,20 @@ const LABEL_HEIGHT = 22;
 const LABEL_GAP = 6;
 const TAIL_GAP = 14;
 
-function bookmarkPower(hz, {dataLow, dataHigh, values}) {
+export function bookmarkPower(hz, {dataLow, dataHigh, values}) {
   if (hz < dataLow || hz > dataHigh || dataHigh <= dataLow || !values.length) return null;
   const bin = Math.min(Math.floor((hz - dataLow) / (dataHigh - dataLow) * values.length), values.length - 1);
   return Number.isFinite(values[bin]) ? values[bin] : null;
 }
 
-export function smoothBookmarkPowers(bookmarks, data, previous) {
-  const oldData = previous?.data;
-  const sameTrace = oldData && oldData.dataLow === data.dataLow && oldData.dataHigh === data.dataHigh
-    && oldData.values.length === data.values.length && oldData.leg === data.leg;
-  const nextFrame = oldData?.values !== data.values;
-  const powers = new Map();
-  for (const {frequency_hz: hz} of bookmarks) {
-    if (powers.has(hz)) continue;
-    const measured = bookmarkPower(hz, data);
-    if (measured == null) continue;
-    const last = sameTrace ? previous.powers.get(hz) : undefined;
-    if (last === undefined) {
-      powers.set(hz, measured);
-    } else {
-      const change = measured - last;
-      powers.set(hz, nextFrame && Math.abs(change) > 1.5 ? last + change * 0.25 : last);
-    }
-  }
-  return powers;
-}
-
 /** Use the selected trace for power and keep the tail on the exact frequency. */
-export function bookmarkAnchor(bookmark, data, layout, power, powers) {
+export function bookmarkAnchor(bookmark, data, layout, power) {
   const {frequency_hz: hz} = bookmark;
   const {low, high} = data;
   if (!Number.isFinite(hz) || hz < low || hz > high || high <= low) return null;
   const bottom = layout.height - 34;
   const measured = bookmarkPower(hz, data);
-  const level = powers?.get(hz) ?? measured;
-  const fraction = level == null ? 0 : clamp((level - power.low) / power.span, 0, 1);
+  const fraction = measured == null ? 0 : clamp((measured - power.low) / power.span, 0, 1);
   return {...bookmark,
     x: LEFT_MARGIN + (hz - low) / (high - low) * (layout.width - LEFT_MARGIN - RIGHT_MARGIN),
     y: bottom - fraction * (bottom - layout.top),
@@ -65,12 +43,12 @@ function nearestFlagTop(preferred, top, bottom, blocked) {
 }
 
 /** Pack each label near its signal and let nearby bookmarks share a flag when space runs out. */
-export function placeBookmarkFlags(bookmarks, data, layout, power, powers) {
+export function placeBookmarkFlags(bookmarks, data, layout, power) {
   const plotRight = layout.width - RIGHT_MARGIN;
   const plotBottom = layout.height - 34;
   const plotWidth = plotRight - LEFT_MARGIN;
   if (plotWidth < 1 || plotBottom - layout.top < LABEL_HEIGHT) return [];
-  const anchors = bookmarks.map(bookmark => bookmarkAnchor(bookmark, data, layout, power, powers))
+  const anchors = bookmarks.map(bookmark => bookmarkAnchor(bookmark, data, layout, power))
     .filter(Boolean).sort((a, b) => a.x - b.x || a.id.localeCompare(b.id));
   const width = Math.min(156, Math.max(108, plotWidth / 2 - TAIL_GAP), plotWidth);
   const flags = [];

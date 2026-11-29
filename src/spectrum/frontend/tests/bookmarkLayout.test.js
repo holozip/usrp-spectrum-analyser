@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {bookmarkAnchor, placeBookmarkFlags, smoothBookmarkPowers} from '../src/bookmarkLayout.js';
+import {bookmarkAnchor, placeBookmarkFlags} from '../src/bookmarkLayout.js';
 import {DEFAULT_POWER, LEFT_MARGIN, RIGHT_MARGIN} from '../src/spectrumData.js';
 
 const data = {low: 100e6, high: 102e6, dataLow: 100e6, dataHigh: 102e6,
@@ -85,20 +85,4 @@ test('nearby labels use vertical room above and below the signal before grouping
   const [{y}] = flags[0].members;
   assert.ok(flags.some(flag => flag.top + flag.height < y));
   assert.ok(flags.some(flag => flag.top > y));
-});
-
-test('tail power ignores small fluctuations, eases larger changes, and resets with a new trace', () => {
-  const bookmarks = [bookmark(1)];
-  const initial = smoothBookmarkPowers(bookmarks, data);
-  const jitter = {...data, values: [-100, -80, -51, -90]};
-  const steadied = smoothBookmarkPowers(bookmarks, jitter, {data, powers: initial});
-  assert.equal(steadied.get(101e6), -50);
-  const weaker = {...data, values: [-100, -80, -70, -90]};
-  const eased = smoothBookmarkPowers(bookmarks, weaker, {data: jitter, powers: steadied});
-  assert.equal(eased.get(101e6), -55);
-  assert.deepEqual(smoothBookmarkPowers(bookmarks, {...weaker, low: 100.2e6}, {data: weaker, powers: eased}), eased);
-  const [flag] = placeBookmarkFlags(bookmarks, weaker, layout, DEFAULT_POWER, eased);
-  assert.equal(flag.members[0].power, -70);
-  assert.equal(flag.members[0].y, bookmarkAnchor(bookmarks[0], {...data, values: [-55, -55, -55, -55]}, layout, DEFAULT_POWER).y);
-  assert.equal(smoothBookmarkPowers(bookmarks, {...weaker, leg: 'A'}, {data: weaker, powers: eased}).get(101e6), -70);
 });

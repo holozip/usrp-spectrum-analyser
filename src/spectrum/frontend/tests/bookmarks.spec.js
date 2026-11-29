@@ -5,7 +5,7 @@ const makeBookmark = (id, title, frequency_hz = 101e6) => ({id, title, frequency
 
 // Every API request is intercepted. These tests never tune a real receiver.
 async function mockBookmarks(page, initial = []) {
-  const state = {bookmarks: initial, focus: [100e6, 102e6], navigation: 8, revision: 1, fail: null, failLoad: false};
+  const state = {bookmarks: initial, focus: [100e6, 102e6], navigation: 8, revision: 1, level: -65, fail: null, failLoad: false};
   const writes = [];
   let number = 0;
   await page.route('**/api/**', async route => {
@@ -13,14 +13,14 @@ async function mockBookmarks(page, initial = []) {
     const path = new URL(request.url()).pathname;
     const method = request.method();
     if (path === '/api/sweep') return route.fulfill({json: {
-      demo: true, number: ++number, trace: Array(32).fill(-65), detail_count: 32, peaks: false,
+      demo: true, number: ++number, trace: Array(32).fill(state.level), detail_count: 32, peaks: false,
       low: state.focus?.[0] ?? 70e6, high: state.focus?.[1] ?? 6e9, focus: state.focus,
       capture_focus: state.focus, navigation_revision: state.navigation, progress: 1, seconds: .08, hops: 1,
       gain: 35, requested_gain: 35, fft_averages: 8, requested_averages: 8,
     }});
     if (path.startsWith('/api/detail/')) {
       const body = Buffer.alloc(32 * 4);
-      for (let index = 0; index < 32; index++) body.writeFloatLE(-65, index * 4);
+      for (let index = 0; index < 32; index++) body.writeFloatLE(state.level, index * 4);
       return route.fulfill({body, contentType: 'application/octet-stream'});
     }
     if (path === '/api/gain-stages') return route.fulfill({json: []});
@@ -148,6 +148,29 @@ test('external bookmarks appear while open; flags follow visibility and crowded 
   await page.getByRole('button', {name: 'Close bookmarks'}).click();
   await expect(page.locator('.bookmark-flags')).toHaveCount(0);
   await expect(page.getByRole('button', {name: 'Bookmarks', exact: true})).toBeFocused();
+});
+
+test('live power changes leave the entire bookmark callout fixed', async ({page}) => {
+  const station = makeBookmark('station', 'Steady label');
+  const {state} = await mockBookmarks(page, [station]);
+  await page.goto('/');
+  await page.getByRole('button', {name: 'Bookmarks', exact: true}).click();
+  const flag = page.locator('.bookmark-flag');
+  const tip = page.locator('.bookmark-flags circle');
+  const tail = page.locator('.bookmark-flags path').last();
+  await expect(flag).toHaveAttribute('aria-label', /-65\.0 dBFS/);
+  const geometry = async () => ({box: await flag.boundingBox(), path: await tail.getAttribute('d'),
+    tipX: await tip.getAttribute('cx'), tipY: await tip.getAttribute('cy')});
+  const initial = await geometry();
+
+  state.level = -25;
+  await expect(flag).toHaveAttribute('aria-label', /-25\.0 dBFS/);
+  expect(await geometry()).toEqual(initial);
+
+  state.bookmarks = [{...station, title: 'Renamed label'}];
+  state.level = -100;
+  await expect(flag).toHaveAttribute('aria-label', /Renamed label.*-100\.0 dBFS/);
+  expect(await geometry()).toEqual(initial);
 });
 
 test('server revision reset allows new external recalls without repeating them over local gestures', async ({page}) => {
