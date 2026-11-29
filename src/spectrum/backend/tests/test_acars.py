@@ -35,14 +35,14 @@ class AcarsTests(unittest.TestCase):
 
     def test_streaming_blocks_validate_crc_and_preserve_text(self):
         audio = np.concatenate((block_audio(b"BAD CHECKSUM", bad_crc=True),
-                                -block_audio(b"LINE ONE\r\nLINE TWO", terminator=0x17),
+                                -block_audio(b"LINE ONE\r\nLINE TWO\x1e", terminator=0x17),
                                 block_audio()))
         messages = decode(audio)
         self.assertEqual(messages, [
             {"mode": "2", "aircraft": "N123AB", "label": "Q0", "block_id": "1",
-             "text": "LINE ONE\nLINE TWO", "more": True},
+             "text": "LINE ONE\nLINE TWO␞", "wire_text": "LINE ONE\r\nLINE TWO\x1e", "more": True},
             {"mode": "2", "aircraft": "N123AB", "label": "Q0", "block_id": "1",
-             "text": "", "more": False},
+             "text": "", "wire_text": "", "more": False},
         ])
         self.assertEqual(decode(np.random.default_rng(13).normal(0, 1, 100_000)), [])
 

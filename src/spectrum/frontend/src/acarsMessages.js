@@ -6,25 +6,32 @@ const decoder = new MessageDecoder();
 const LINK_TITLES = new Map([['_␡', 'Link acknowledgment'], ['Q0', 'ACARS link test']]);
 
 function readPart(block) {
+  const wireText = block.wire_text ?? block.text;
   const match = /^\d$/.test(block.block_id) && /^([A-Z1-8]\d{2})([A-Z])([A-Z0-9]{2}[A-Z0-9 ]{4})/.exec(block.text);
-  if (!match) return {block, header: null, payload: block.text};
+  if (!match) return {block, header: null, payload: block.text, wirePayload: wireText};
   const [, sequence, part, flight] = match;
   const body = block.text.slice(match[0].length);
   const prefix = block.label === 'H1' ? /^#[A-Z0-9]{2}[AB]/.exec(body)?.[0] : undefined;
+  const envelope = match[0] + (prefix ?? '');
   return {block, header: {sequence, part, flight: flight.trimEnd()}, prefix,
-    payload: body.slice(prefix?.length ?? 0), envelope: match[0] + (prefix ?? '')};
+    payload: block.text.slice(envelope.length), wirePayload: wireText.slice(envelope.length), envelope};
 }
 
-function decodePayload(input, envelope, complete) {
+function decodePayload(input, envelope, complete, legacy) {
   const {label, text} = input;
   const title = LINK_TITLES.get(label);
   const fallback = {title: title ?? 'ACARS message', fields: []};
   if (title || !complete || !text.trim()) return fallback;
 
-  let result = decoder.decode(input);
-  // Some Airframes plugins expect the original downlink header in the text.
-  if (!result.decoded && envelope) {
-    result = decoder.decode({...input, text: envelope + text});
+  const decode = payload => {
+    const result = decoder.decode({...input, text: payload});
+    // Some Airframes plugins expect the original downlink header in the text.
+    return result.decoded || !envelope ? result : decoder.decode({...input, text: envelope + payload});
+  };
+  let result = decode(text);
+  // Earlier receivers sent only display text with line endings normalized to LF.
+  if (!result.decoded && legacy && text.includes('\n')) {
+    result = decode(text.replace(/(?<!\r)\n/g, '\r\n'));
   }
   if (!result.decoded) return fallback;
 
@@ -44,13 +51,16 @@ function describeMessage({parts, prefix, receptions}) {
   const more = parts.at(-1).block.more;
   const complete = !missingStart && !more;
   const body = parts.map(({payload}) => payload).join('');
-  const decoded = decodePayload({label: first.label, sublabel: prefix?.slice(1, 3), text: body}, envelope, complete);
+  const wireBody = parts.map(({wirePayload}) => wirePayload).join('');
+  const legacy = parts.every(({block}) => block.wire_text === undefined);
+  const decoded = decodePayload({label: first.label, sublabel: prefix?.slice(1, 3), text: wireBody}, envelope, complete, legacy);
   return {first, header, parts: parts.map(({block}) => block), receptions, body, missingStart, more,
     joinedPayload: complete && parts.length > 1 ? body : null, ...decoded};
 }
 
 function isRetry(block, {block: previous}) {
-  return block.block_id === previous.block_id && block.more === previous.more && block.text === previous.text;
+  return block.block_id === previous.block_id && block.more === previous.more &&
+    (block.wire_text ?? block.text) === (previous.wire_text ?? previous.text);
 }
 
 export function assembleAcarsMessages(blocks) {

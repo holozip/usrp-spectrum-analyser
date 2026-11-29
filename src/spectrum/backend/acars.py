@@ -41,10 +41,11 @@ def read_block(body, checksum):
     if acars_crc(body) != int.from_bytes(checksum, "little"):
         return None
     data = bytes(octet & 0x7f for octet in body)
-    text = display_text(data[HEADER_LENGTH + 1:-1])
+    payload = data[HEADER_LENGTH + 1:-1]
     return {"mode": chr(data[0]), "aircraft": display_text(data[1:8]).strip(". "),
             "label": display_text(data[9:11]), "block_id": display_text(data[11:12]),
-            "text": text, "more": data[-1] == END_OF_BLOCK}
+            "text": display_text(payload), "wire_text": payload.decode("ascii"),
+            "more": data[-1] == END_OF_BLOCK}
 
 
 class AcarsDecoder:

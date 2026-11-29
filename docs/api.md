@@ -179,6 +179,8 @@ ACARS decodes the 2,400 bit/s AM-MSK waveform and accepts blocks that pass
 character parity and the block checksum. Squelch applies to audio modes.
 Each block contains a receiver-assigned `id`, UTC `received_at`, tuned
 `frequency_hz`, `aircraft` address, `mode`, `label`, `block_id`, and `text`.
+`wire_text` preserves the original ASCII payload and line endings for message
+parsers. `text` uses LF line endings and visible symbols for display controls.
 `more` indicates an ETB terminator in a multi-block message. Blocks remain
 separate and the in-memory log survives channel changes and browser reloads.
 `acars_revision` in the listen state increments for each received block.

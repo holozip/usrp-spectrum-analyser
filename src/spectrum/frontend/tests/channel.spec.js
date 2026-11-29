@@ -86,11 +86,25 @@ test('ACARS shows new messages and keeps the log visible after stopping', async 
     messages.unshift({...avionics, id: 5, received_at: '2026-11-28T15:57:48.000Z', block_id: '8', more: false,
       text: 'F14AAC0857#M1BPOSN53335W001569,TIMPO,155744,340,RIBEL,160118,ASLIB,M57,21876,1310'});
     messages.unshift({...avionics, id: 6, received_at: '2026-11-28T15:58:07.000Z', block_id: '9', more: true,
-      text: 'O73AAC0857#10BSB016BA_262100-282  3388   20002\nER155800 -04  30  9-28234002818000M07'});
+      text: [
+        'O73AAC0857#10BSB016BA_262100-282  3388   20002',
+        '100-282  3450   50002',
+        'ER155800 -04  30  9-28234002818000M07',
+        ' 800 600 200  20    5 70',
+        '1872  792 605 8531015.... 8886600....... 362',
+        '1775  824 616 8531014.... 8830600.....',
+      ].join('\n')});
     messages.unshift({...avionics, id: 7, received_at: '2026-11-28T15:58:15.000Z', block_id: '0', more: false,
-      text: 'O73BAC0857#10B\n  60  69 493  710  640    0    0000000000FA8'});
+      text: [
+        'O73BAC0857#10B.. 362',
+        '  60  69 493  710  640    0    0000000000FA8',
+        '  61  73 583  710  640    0    1000000000FA8',
+        ' 86 97 96',
+      ].join('\n')});
     const onboard = log.getByRole('listitem').filter({hasText: 'Message O73'});
-    await expect(onboard.getByRole('heading', {name: 'ACARS message'})).toBeVisible();
+    await expect(onboard.getByRole('heading', {name: 'Aircraft Condition Monitoring Report'})).toBeVisible();
+    await expect(onboard.getByText('Partial decode')).toBeVisible();
+    await expect(onboard.getByText('15:58:00')).toBeVisible();
     await onboard.getByText('Raw text', {exact: true}).click();
     await expect(onboard.getByText('Joined payload')).toBeVisible();
     await expect(onboard.locator('pre')).toHaveCount(3);
