@@ -8,7 +8,7 @@ import {useFrequencyGestures} from './useFrequencyGestures.js';
 function SidebarToggle({name, label, icon, control}) {
   const {buttonRef, open, toggle, disabled, title} = control;
   return <button ref={buttonRef} id={name + '-toggle'} type="button" aria-expanded={open}
-    aria-controls={name + '-panel'} onClick={toggle} disabled={disabled} title={title}>
+    aria-controls={name + '-tabpanel'} onClick={toggle} disabled={disabled} title={title}>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d={icon} /></svg>
     <span>{label}</span>
   </button>;

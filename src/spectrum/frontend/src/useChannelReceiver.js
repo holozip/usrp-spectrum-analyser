@@ -7,7 +7,6 @@ import {channelEdges, FULL_RANGE, sameRange} from './spectrumData.js';
 export function useChannelReceiver(state, confirmSetting, surveyView, requestedFocus) {
   const player = useRef(null);
   const sending = useRef(false);
-  const [open, setOpen] = useState(null);
   const [pending, setPending] = useState(false);
   const [volume, setVolume] = useState(0.35);
   const [audio, setAudio] = useState(null);
@@ -39,7 +38,6 @@ export function useChannelReceiver(state, confirmSetting, surveyView, requestedF
     setLiveEdit(null);
     setEdits({revision: nextRevision, fields: {...preset, modeExplicit: true}});
     setError(null);
-    setOpen(true);
   }
 
   useEffect(() => () => player.current?.close(), []);
@@ -141,7 +139,7 @@ export function useChannelReceiver(state, confirmSetting, surveyView, requestedF
 
   const selection = settingsFromDraft(draft);
   const channel = state?.settings ?? selection;
-  return {selection, open: open ?? active, setOpen, active, state, capture, pending, error, configure, tuneAt, volume, audio, draft, edit, channel,
+  return {selection, active, state, capture, pending, error, configure, tuneAt, volume, audio, draft, edit, channel,
     selectBookmark, cancelEdits: () => setLiveEdit(null),
     play: () => void openAudio()?.play(), pause: pauseAudio,
     changeVolume(value) {

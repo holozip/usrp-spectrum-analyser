@@ -1,10 +1,6 @@
-import {lazy, Suspense} from 'react';
 import {BroadcastDetails} from './BroadcastDetails.jsx';
 import {fitsCapture, isAudioMode, MODES, settingsFromDraft, validSettings} from './channelSettings.js';
-import {PagingLog} from './PagingLog.jsx';
 import {SidebarPanel} from './SidebarPanel.jsx';
-
-const AcarsLog = lazy(() => import('./AcarsLog.jsx'));
 
 function ChannelForm({draft, edit, pending, active, canStart, tune}) {
   const mode = draft.mode;
@@ -91,13 +87,12 @@ export function ChannelPanel({receiver, stop, close, openOutput}) {
           : iq ? 'Stop IQ stream' : 'Stop listening'}
       </button>
     </div>}
-    {(acars || (!active && draft.mode === 'acars')) && <Suspense fallback={<p>Loading ACARS messages…</p>}>
-      <AcarsLog revision={state?.acars_revision} decoding={acars} />
-    </Suspense>}
-    {state?.paging_available && (pager || (!active && draft.mode === 'pager')) &&
-      <PagingLog revision={state.paging_revision} decoding={pager && !state.error} />}
-    {(telemetry || (!active && draft.mode === 'telemetry')) && <button type="button"
-      onClick={openOutput}>Open telemetry output</button>}
+    {(acars || (!active && draft.mode === 'acars')) && <button className="open-receiver-output" type="button"
+      onClick={() => openOutput('acars')}>Open ACARS output</button>}
+    {(pager || (!active && draft.mode === 'pager')) && <button className="open-receiver-output" type="button"
+      onClick={() => openOutput('pager')}>Open pager output</button>}
+    {(telemetry || (!active && draft.mode === 'telemetry')) && <button className="open-receiver-output" type="button"
+      onClick={() => openOutput('telemetry')}>Open telemetry output</button>}
     {(error || state?.error) && <p className="input-error" role="alert">{error || state.error}</p>}
   </SidebarPanel>;
 }

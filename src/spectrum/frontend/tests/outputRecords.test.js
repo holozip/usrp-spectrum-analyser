@@ -1,0 +1,49 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {pagerRecords} from '../src/outputRecords.js';
+
+const page = {id: 1, received_at: '2026-11-29T21:00:48Z', frequency_hz: 153350000,
+  address: 12344, protocol: 'POCSAG', baud: 2400, kind: 'numeric', function: 0};
+const numericText = '1399]865U61 2602169--364388]5]93-14-20913- 6.795]0.13.U 3]53';
+
+test('pager output offers a plausible seven-bit reading alongside the original numeric payload', () => {
+  const [record] = pagerRecords([{...page, text: numericText}]);
+  assert.equal(record.alternate, '12:45-01 Bench test - Filter check');
+  assert.equal(record.source.text, numericText);
+  assert.equal(record.title, numericText);
+  assert.equal(record.kind, 'Numeric');
+  assert.match(record.search, /filter check/);
+});
+
+test('pager output handles line breaks and POCSAG text padding', () => {
+  const [twoLines, terminated] = pagerRecords([
+    {...page, text: '2-0[87-029793 4] U2688]2[87-0.9795]9]03U10000'},
+    {...page, id: 2, text: '4-2[ 9]02279-]9]179142[23 [-27.[ 142[2789 9[100000'},
+  ]);
+  assert.equal(twoLines.alternate, 'Rack ready\nCheck serial');
+  assert.equal(terminated.alternate, 'Test device reports ready');
+});
+
+test('pager output accepts a short time and code with no alphabetic words', () => {
+  const [record] = pagerRecords([{...page, text: '1UU9]465U61 6602.1]262300'}]);
+  assert.equal(record.alternate, '17:25-03 4812');
+});
+
+test('pager output omits alternate text for ordinary numbers and implausible reinterpretations', () => {
+  const variants = [
+    {text: '1234567890'},
+    {text: '01234 56789 01234 56789  '},
+    {text: '[123] 456-7890 U00123.0  '},
+    {text: ']0-.03.8U9-75[85511[[8U81-060384800'},
+    {text: '8- .694 43]5551-9671U3.028 40535298'},
+    {text: '2U 9]]65U61 6602.1]262300'},
+    {text: '1UU9]465U61 6602.1]2623 3'},
+    {text: numericText.slice(0, -1)},
+    {text: numericText.replace('U', 'X')},
+    {text: numericText, protocol: 'FLEX'},
+    {text: numericText, kind: 'alpha'},
+    {text: '', kind: 'tone_only'},
+  ];
+  const records = pagerRecords(variants.map((variant, id) => ({...page, id, ...variant})));
+  assert.deepEqual(records.map(record => record.alternate), variants.map(() => null));
+});

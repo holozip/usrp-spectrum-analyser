@@ -41,22 +41,40 @@ test('pager mode shows POCSAG and FLEX messages and keeps them visible after sto
     await expect(panel.getByLabel('Filter (kHz)')).toHaveValue('20');
     await panel.getByRole('button', {name: 'Start pager decoding'}).click();
     await expect(panel.getByRole('status')).toHaveText('Decoding POCSAG / FLEX');
-    await expect(panel.getByText('Waiting for pager messages…')).toBeVisible();
     expect((await request.get('/api/listen/audio')).status()).toBe(409);
+    await panel.getByRole('button', {name: 'Open pager output'}).click();
+    const output = page.getByRole('region', {name: 'Output', exact: true});
+    await expect(output.getByText('Waiting for pager messages…')).toBeVisible();
 
     const reception = {received_at: '2026-11-29T10:00:00.000Z', frequency_hz: 153350000};
-    messages.unshift({...reception, id: 1, protocol: 'POCSAG', baud: 1200, address: 12344,
+    const log = output.getByRole('region', {name: 'Output results'});
+    const reader = output.getByRole('region', {name: 'Reading pane'});
+    const showTones = output.getByRole('checkbox', {name: 'Show tone-only pages'});
+    messages.unshift({...reception, id: 1, protocol: 'FLEX', baud: 1600, address: 23456, kind: 'tone_only', text: ''});
+    await expect(log.getByText('Only tone-only pages match.', {exact: false})).toBeVisible();
+    await expect(showTones).not.toBeChecked();
+    await expect(log.getByRole('listitem')).toHaveCount(0);
+    messages.unshift({...reception, id: 2, protocol: 'POCSAG', baud: 1200, address: 12344,
       function: 3, kind: 'alpha', text: '<b>POCSAG test</b>'});
-    const log = panel.getByRole('list', {name: 'Received pager messages'});
     await expect(log.getByText('<b>POCSAG test</b>', {exact: true})).toBeVisible();
-    await expect(log.getByText('Capcode 12344')).toBeVisible();
-    messages.unshift({...reception, id: 2, protocol: 'FLEX', baud: 1600, address: 23456, kind: 'tone_only', text: ''});
-    await expect(log.getByRole('listitem').first()).toContainText('FLEX 1600');
-    await expect(log.getByText('Tone only')).toBeVisible();
+    await expect(reader.getByRole('heading', {name: 'Capcode 12344'})).toBeVisible();
+    await expect(log.getByRole('listitem')).toHaveCount(1);
+    await showTones.check();
+    await log.getByRole('button', {name: /Tone only.*FLEX 1600/}).click();
+    await expect(reader.getByText('Tone only').first()).toBeVisible();
 
+    const tabs = page.getByRole('tablist', {name: 'Receiver panels'});
+    await expect(panel).toBeHidden();
+    await tabs.getByRole('tab', {name: 'Channel'}).click();
     await panel.getByRole('button', {name: 'Stop pager decoding'}).click();
     await expect(panel.getByRole('button', {name: 'Start pager decoding'})).toBeVisible();
+    await panel.getByLabel('Demodulator').selectOption('am');
+    await tabs.getByRole('tab', {name: 'Output'}).click();
     await expect(log.getByRole('listitem')).toHaveCount(2);
+    await expect(reader.getByRole('heading', {name: 'Capcode 23456'})).toBeVisible();
+    await showTones.uncheck();
+    await expect(log.getByRole('listitem')).toHaveCount(1);
+    await expect(reader.getByRole('heading', {name: 'Capcode 12344'})).toBeVisible();
   } finally {
     await stopReceiver(request);
   }
@@ -85,48 +103,53 @@ test('ACARS shows new messages and keeps the log visible after stopping', async 
     await expect(panel.getByLabel('Filter (kHz)')).toHaveValue('10');
     await panel.getByRole('button', {name: 'Start ACARS decoding'}).click();
     await expect(panel.getByRole('status')).toHaveText('Decoding ACARS');
-    await expect(panel.getByText('Waiting for a valid message.')).toBeVisible();
     await expect(panel.getByRole('button', {name: 'Play audio'})).toHaveCount(0);
     for (const route of ['audio', 'iq']) {
       expect((await request.get('/api/listen/' + route)).status()).toBe(409);
     }
+    await panel.getByRole('button', {name: 'Open ACARS output'}).click();
+    const output = page.getByRole('region', {name: 'Output', exact: true});
+    const log = output.getByRole('region', {name: 'Output results'});
+    const reader = output.getByRole('region', {name: 'Reading pane'});
+    await expect(output.getByText('Waiting for ACARS messages…')).toBeVisible();
 
     messages.unshift({id: 1, received_at: '2026-11-28T15:15:00.000Z', frequency_hz: 131825000,
       aircraft: 'N123AB', label: 'Q0', text: '<b>Test message</b>', more: false});
-    const log = panel.getByRole('list', {name: 'Received ACARS messages'});
-    await expect(log.getByText('N123AB', {exact: true})).toBeVisible();
-    await expect(log.getByText('<b>Test message</b>', {exact: true})).toBeHidden();
-    await log.getByText('Raw text', {exact: true}).click();
-    await expect(log.getByText('<b>Test message</b>', {exact: true})).toBeVisible();
+    await expect(reader.getByText('N123AB', {exact: true})).toBeVisible();
+    await expect(reader.getByText('<b>Test message</b>', {exact: true}).first()).toBeVisible();
+    await expect(reader.locator('pre')).toBeHidden();
+    await reader.getByText('Raw text', {exact: true}).click();
+    await expect(reader.locator('pre')).toHaveText('<b>Test message</b>');
 
     const report = {frequency_hz: 131825000, aircraft: 'N123AB', label: 'H1', mode: '2'};
     messages.unshift({...report, id: 2, received_at: '2026-11-28T15:15:10.000Z', block_id: '5', more: true,
       text: 'F18AAC0861#M1BPOSN53431W001594,TNT,154057,320,RIBEL,154325,ORSUM,M54,21679,1658/RP:DA:EGLL:AA:CYVR:R:09R:F:RIBEL..BOPU'});
-    const position = log.getByRole('listitem').filter({hasText: 'AC0861'});
-    await expect(position.getByText('More blocks follow')).toBeVisible();
-    await position.getByText('Raw text', {exact: true}).click();
-    await expect(position.locator('pre')).toHaveCount(1);
+    const position = log.getByRole('button', {name: /AC0861/});
+    await position.click();
+    await expect(reader.getByText('More blocks follow')).toBeVisible();
+    await reader.getByText('Raw text', {exact: true}).click();
+    await expect(reader.locator('pre')).toHaveCount(1);
     messages.unshift({...report, id: 3, received_at: '2026-11-28T15:15:11.000Z', block_id: '6', more: false,
       text: 'F18BAC0861#M1BT..MERYT6D9C'});
     await expect(position).toHaveCount(1);
-    await expect(position.getByRole('heading', {name: 'Position Report'})).toBeVisible();
-    await expect(position.getByText('RIBEL >> BOPUT >> MERYT')).toBeVisible();
-    await expect(position.getByText('32000 feet')).toBeVisible();
-    await expect(position.getByText('Payload checksum verified')).toBeVisible();
-    await expect(position.getByText('Joined payload')).toBeVisible();
-    await expect(position.locator('pre')).toHaveCount(3);
-    await expect(position.locator('pre').nth(0)).toContainText('RIBEL..BOPUT..MERYT');
-    await expect(position.locator('pre').nth(2)).toHaveText('F18BAC0861#M1BT..MERYT6D9C');
-    await expect(position.getByText('More blocks follow')).toHaveCount(0);
+    await expect(reader.getByRole('heading', {name: 'Position Report'})).toBeVisible();
+    await expect(reader.getByText('RIBEL >> BOPUT >> MERYT')).toBeVisible();
+    await expect(reader.getByText('32000 feet')).toBeVisible();
+    await expect(reader.getByText('Payload checksum verified')).toBeVisible();
+    await expect(reader.getByText('Joined payload')).toBeVisible();
+    await expect(reader.locator('pre')).toHaveCount(3);
+    await expect(reader.locator('pre').nth(0)).toContainText('RIBEL..BOPUT..MERYT');
+    await expect(reader.locator('pre').nth(2)).toHaveText('F18BAC0861#M1BT..MERYT6D9C');
+    await expect(reader.getByText('More blocks follow')).toHaveCount(0);
 
     const wilco = 'L03AAC0857/SOUCAYA.AT1.C-FIUR6312FE8E00ABDD';
     messages.unshift({...report, id: 4, label: 'BA', aircraft: 'C-FIUR',
       received_at: '2026-11-28T15:15:12.000Z', block_id: '7', more: false, text: wilco});
-    const reply = log.getByRole('listitem').filter({hasText: 'AC0857'});
-    await expect(reply.getByRole('heading', {name: 'ACARS message'})).toBeVisible();
-    await expect(reply.getByText('Payload checksum verified')).toHaveCount(0);
-    await reply.getByText('Raw text', {exact: true}).click();
-    await expect(reply.locator('pre')).toHaveText(wilco);
+    await log.getByRole('button', {name: /AC0857.*Label BA/}).click();
+    await expect(reader.getByRole('heading', {name: 'ACARS message'})).toBeVisible();
+    await expect(reader.getByText('Payload checksum verified')).toHaveCount(0);
+    await reader.getByText('Raw text', {exact: true}).click();
+    await expect(reader.locator('pre')).toHaveText(wilco);
 
     const avionics = {...report, aircraft: 'C-FIUR'};
     messages.unshift({...avionics, id: 5, received_at: '2026-11-28T15:57:48.000Z', block_id: '8', more: false,
@@ -147,41 +170,45 @@ test('ACARS shows new messages and keeps the log visible after stopping', async 
         '  61  73 583  710  640    0    1000000000FA8',
         ' 86 97 96',
       ].join('\n')});
-    const onboard = log.getByRole('listitem').filter({hasText: 'Message O73'});
-    await expect(onboard.getByRole('heading', {name: 'Aircraft Condition Monitoring Report'})).toBeVisible();
-    await expect(onboard.getByText('Partial decode')).toBeVisible();
-    await expect(onboard.getByText('15:58:00')).toBeVisible();
-    await onboard.getByText('Raw text', {exact: true}).click();
-    await expect(onboard.getByText('Joined payload')).toBeVisible();
-    await expect(onboard.locator('pre')).toHaveCount(3);
-    await expect(onboard.locator('pre').nth(0)).toContainText('9-28234002818000M07');
-    await expect(onboard.locator('pre').nth(1)).toContainText('O73AAC0857#10B');
-    await expect(onboard.locator('pre').nth(2)).toContainText('O73BAC0857#10B');
+    const onboard = log.getByRole('button', {name: /Aircraft Condition Monitoring Report/});
+    await onboard.click();
+    await expect(reader.getByRole('heading', {name: 'Aircraft Condition Monitoring Report'})).toBeVisible();
+    await expect(reader.getByText('Partial decode')).toBeVisible();
+    await expect(reader.getByText('15:58:00')).toBeVisible();
+    await reader.getByText('Raw text', {exact: true}).click();
+    await expect(reader.getByText('Joined payload')).toBeVisible();
+    await expect(reader.locator('pre')).toHaveCount(3);
+    await expect(reader.locator('pre').nth(0)).toContainText('9-28234002818000M07');
+    await expect(reader.locator('pre').nth(1)).toContainText('O73AAC0857#10B');
+    await expect(reader.locator('pre').nth(2)).toContainText('O73BAC0857#10B');
 
     messages.unshift({...avionics, id: 8, label: 'BA', received_at: '2026-11-28T16:00:00.000Z',
       block_id: '1', more: false, text: wilco.replace('L03', 'L04').replace('ABDD', 'ABDC')});
     await expect(log.getByText('Label BA')).toHaveCount(2);
 
-    const search = panel.getByRole('searchbox', {name: 'Search messages'});
+    const search = output.getByRole('searchbox', {name: 'Search output'});
     await search.fill('c-fiur sb016');
     await expect(log.getByRole('listitem')).toHaveCount(1);
     await expect(onboard).toBeVisible();
-    await panel.getByLabel('ACARS label').selectOption('BA');
-    await expect(panel.getByText('No matching messages.')).toBeVisible();
+    await output.getByLabel('ACARS label', {exact: true}).selectOption('BA');
+    await expect(output.getByText('No matching output.')).toBeVisible();
     await search.clear();
     await expect(log.getByRole('listitem')).toHaveCount(2);
-    await panel.getByLabel('ACARS label').selectOption('');
-    await panel.getByLabel('Group messages').selectOption('aircraft');
-    await expect(panel.getByRole('list', {name: 'ACARS messages for C-FIUR'}).getByRole('listitem')).toHaveCount(4);
-    const otherAircraft = panel.getByRole('list', {name: 'ACARS messages for N123AB'});
+    await output.getByLabel('ACARS label', {exact: true}).selectOption('');
+    await output.getByLabel('Group messages').selectOption('aircraft');
+    await expect(log.getByRole('list', {name: 'ACARS messages for C-FIUR'}).getByRole('listitem')).toHaveCount(4);
+    const otherAircraft = log.getByRole('list', {name: 'ACARS messages for N123AB'});
     await expect(otherAircraft.getByRole('listitem')).toHaveCount(2);
     await search.fill('test message');
     await expect(otherAircraft.getByRole('listitem')).toHaveCount(1);
-    await panel.getByLabel('Group messages').selectOption('time');
+    await output.getByLabel('Group messages').selectOption('time');
     await search.clear();
 
+    const tabs = page.getByRole('tablist', {name: 'Receiver panels'});
+    await tabs.getByRole('tab', {name: 'Channel'}).click();
     await panel.getByRole('button', {name: 'Stop ACARS decoding'}).click();
     await expect(panel.getByRole('button', {name: 'Start ACARS decoding'})).toBeVisible();
+    await tabs.getByRole('tab', {name: 'Output'}).click();
     await expect(log.getByText('Label Q0')).toBeVisible();
   } finally {
     await stopReceiver(request);
@@ -226,13 +253,14 @@ test('channel selection and demodulation reuse the running IQ capture', async ({
     await bookmarks.click();
     const saved = page.getByRole('complementary', {name: 'Spectrum bookmarks'});
     await expect(saved.getByRole('heading', {name: 'Bookmarks'})).toBeVisible();
-    await expect(open).toHaveAttribute('aria-expanded', 'true');
+    await expect(open).toHaveAttribute('aria-expanded', 'false');
     await expect(bookmarks).toHaveAttribute('aria-expanded', 'true');
+    const tabs = page.getByRole('tablist', {name: 'Receiver panels'});
+    await tabs.getByRole('tab', {name: 'Channel'}).click();
     await panel.getByRole('button', {name: 'Close channel controls'}).click();
     await expect(open).toBeFocused();
     await expect(open).toHaveAttribute('aria-expanded', 'false');
-    await expect(saved).toBeVisible();
-    await saved.getByRole('button', {name: 'Close bookmarks'}).click();
+    await expect(tabs).toBeHidden();
     await open.click();
     await expect(panel.getByRole('button', {name: 'Listen', exact: true})).toBeDisabled();
     await expect(panel.getByText('Zoom in until the dashboard shows Continuous capture.')).toBeVisible();

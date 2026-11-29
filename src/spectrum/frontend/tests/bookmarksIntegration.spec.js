@@ -77,8 +77,8 @@ test('HTTP-created bookmarks share UI edits, persistence, recall and deletion', 
     const started = await request.post('/api/listen', {data: {mode: 'iq', frequency_hz: 101100000}});
     expect(started.status()).toBe(200);
     await expect(channel.getByRole('status')).toHaveText('Streaming IQ');
+    await page.getByRole('tab', {name: 'Bookmarks'}).click();
     await panel.getByRole('button', {name: 'Close bookmarks'}).click();
-    await channel.getByRole('button', {name: 'Close channel controls'}).click();
     const recalled = await request.post(path + '/tune', {data: {span_hz: 500e3}});
     expect(recalled.status()).toBe(200);
     await expect(page.locator('#plot')).toHaveAttribute('aria-label', /100.7500 MHz to 101.2500 MHz/);

@@ -45,10 +45,7 @@ test('Band Monitor records overlapping demo AM and replays each carrier independ
     expect(state.focus).toEqual(focused);
     expect(state.capture_focus).toEqual(airband);
 
-    const list = panel.getByRole('list', {name: 'Recorded transmissions'});
-    await expect(list.getByRole('listitem')).toHaveCount(2, {timeout: 10000});
-    await expect(list.getByRole('listitem').nth(0)).toContainText('125.00833 MHz');
-    await expect(list.getByRole('listitem').nth(1)).toContainText('125.00000 MHz');
+    await expect(panel.getByText('2 recordings', {exact: true})).toBeVisible({timeout: 10000});
     await panel.getByRole('button', {name: 'Stop', exact: true}).click();
     await expect(panel.getByText('Stopped', {exact: true})).toBeVisible();
 
@@ -61,7 +58,13 @@ test('Band Monitor records overlapping demo AM and replays each carrier independ
 
     await page.reload();
     await page.getByRole('button', {name: 'Band Monitor', exact: true}).click();
-    const player = panel.locator('audio');
+    await panel.getByRole('button', {name: 'Open airband output', exact: true}).click();
+    const output = page.getByRole('region', {name: 'Output', exact: true});
+    const results = output.getByRole('region', {name: 'Output results'});
+    const reader = output.getByRole('region', {name: 'Reading pane'});
+    const player = page.getByRole('group', {name: 'Airband playback'}).locator('audio');
+    await expect(results.getByRole('listitem')).toHaveCount(2);
+    await expect(results.getByRole('listitem').first()).toContainText('125.010');
     for (const [index, clip] of [first, second].entries()) {
       const url = '/api/band-monitor/audio/' + clip.id + '.wav';
       const response = await request.get(url);
@@ -70,7 +73,10 @@ test('Band Monitor records overlapping demo AM and replays each carrier independ
       expect(wav.toString('ascii', 0, 4)).toBe('RIFF');
       expect(wav.readUInt16LE(22)).toBe(1);
       expect(tonePower(wav, tones[index])).toBeGreaterThan(100 * tonePower(wav, tones[1 - index]));
-      await panel.getByRole('button', {name: 'Listen to ' + (clip.frequency_hz / 1e6).toFixed(5) + ' MHz'}).click();
+      await output.getByLabel('Channel', {exact: true}).selectOption((clip.channel_hz / 1e6).toFixed(3));
+      await expect(results.getByRole('listitem')).toHaveCount(1);
+      await expect(reader.getByText('RF carrier ' + (clip.frequency_hz / 1e6).toFixed(5) + ' MHz')).toBeVisible();
+      await reader.getByRole('button', {name: 'Play recording'}).click();
       await expect(player).toHaveAttribute('src', url);
       await expect.poll(() => player.evaluate(audio => audio.currentTime)).toBeGreaterThan(0.1);
     }
@@ -190,19 +196,26 @@ test('live markers replay the latest clip and autoplay stacks overlapping transm
     await page.getByRole('button', {name: '2 monitored frequencies'}).click();
     await page.getByRole('button', {name: 'Replay latest clip at 125.00000 MHz'}).click();
     await expect(panel).toBeVisible();
-    const player = panel.locator('audio');
+    const player = page.locator('.band-player audio');
     await expect(player).toHaveAttribute('src', urls[0]);
     await expect(playing).toHaveAttribute('data-frequency-hz', String(carriers[0]));
     await player.evaluate(audio => audio.pause());
     await expect(playing).toHaveCount(0);
-    const transcript = panel.getByText('Cleared to land runway two seven.', {exact: true});
+    await panel.getByRole('button', {name: 'Open airband output'}).click();
+    const output = page.getByRole('region', {name: 'Output', exact: true});
+    await output.getByLabel('Channel', {exact: true}).selectOption('125.005');
+    const reader = output.getByRole('region', {name: 'Reading pane'});
+    const transcript = reader.getByText('Cleared to land runway two seven.', {exact: true});
     await expect(transcript).toBeVisible();
-    await expect(panel.getByText('Low-confidence transcript', {exact: true})).toBeVisible();
+    await expect(reader.getByText('Low-confidence transcript', {exact: true})).toBeVisible();
+    await expect(player).toHaveAttribute('src', urls[0]);
+    await page.getByRole('tab', {name: 'Band Monitor'}).click();
+    await expect(panel).toBeVisible();
 
     const clear = panel.getByRole('button', {name: 'Clear timeline'});
     page.once('dialog', dialog => dialog.dismiss());
     await clear.click();
-    await expect(transcript).toBeVisible();
+    await expect(panel.getByText(/\d recordings/)).toBeVisible();
     await player.evaluate(audio => audio.play());
     await expect(playing).toHaveAttribute('data-frequency-hz', String(carriers[0]));
     page.once('dialog', dialog => dialog.accept());
