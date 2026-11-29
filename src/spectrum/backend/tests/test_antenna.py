@@ -1,12 +1,8 @@
-import sys
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from receiver import Receiver
+from src.spectrum.backend.receiver import Receiver
 
 
 class AntennaTests(unittest.TestCase):

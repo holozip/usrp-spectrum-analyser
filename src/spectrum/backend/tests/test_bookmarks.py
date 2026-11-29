@@ -3,7 +3,6 @@ import http.client
 import json
 import math
 import sqlite3
-import sys
 import tempfile
 import threading
 import unittest
@@ -12,8 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from bookmarks import BookmarkAPI, BookmarkStore, bookmark_focus, validate_bookmark
+from src.spectrum.backend.bookmarks import BookmarkAPI, BookmarkStore, bookmark_focus, validate_bookmark
 
 
 def signal(**changes):

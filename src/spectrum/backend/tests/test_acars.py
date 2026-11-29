@@ -1,15 +1,11 @@
-import pathlib
-import sys
 import time
 import unittest
 
 import numpy as np
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-
-from acars import AcarsDecoder, acars_crc
-from demodulation import AUDIO_RATE, signal
-from listening import ACARS_LOG_LIMIT, ChannelTap, IQCapture, Listening, bookmark_tune
+from src.spectrum.backend.acars import AcarsDecoder, acars_crc
+from src.spectrum.backend.demodulation import AUDIO_RATE, signal
+from src.spectrum.backend.listening import ACARS_LOG_LIMIT, ChannelTap, IQCapture, Listening, bookmark_tune
 
 
 def block_audio(text=b"", terminator=3, bad_crc=False):

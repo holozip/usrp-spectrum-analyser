@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-from rds import OFFSET_C_PRIME, OFFSETS, RDS_RATE, SAMPLES_PER_BIT, RdsDecoder, checkword
+from .rds import OFFSET_C_PRIME, OFFSETS, RDS_RATE, SAMPLES_PER_BIT, RdsDecoder, checkword
 
 try:
     from scipy import signal

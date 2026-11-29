@@ -1,17 +1,13 @@
-import sys
 import unittest
-from pathlib import Path
 from unittest.mock import Mock, call, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from fpga_sweep import RxOverload
+from src.spectrum.backend.fpga_sweep import RxOverload
 
 
 class RxOverloadTests(unittest.TestCase):
     def setUp(self):
         self.control = Mock()
-        clock = patch("fpga_sweep.time.monotonic", return_value=10.0)
+        clock = patch("src.spectrum.backend.fpga_sweep.time.monotonic", return_value=10.0)
         self.clock = clock.start()
         self.addCleanup(clock.stop)
 

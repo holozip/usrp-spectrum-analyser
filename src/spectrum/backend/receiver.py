@@ -3,8 +3,8 @@ import time
 
 import numpy as np
 
-from demodulation import DEMO_FM, DEMO_STEREO_HZ
-from sweep_plan import FFT_SIZE
+from .demodulation import DEMO_FM, DEMO_STEREO_HZ
+from .sweep_plan import FFT_SIZE
 
 MAX_RATE = 56
 DEFAULT_AVERAGES = 8

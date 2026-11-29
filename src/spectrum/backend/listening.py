@@ -8,9 +8,9 @@ import threading
 
 import numpy as np
 
-from acars import AcarsDecoder
-from demodulation import AUDIO_RATE, BROADCAST_FM_MODES, CHANNEL_MODES, ChannelDemodulator, signal
-from rds import RdsStation
+from .acars import AcarsDecoder
+from .demodulation import AUDIO_RATE, BROADCAST_FM_MODES, CHANNEL_MODES, ChannelDemodulator, signal
+from .rds import RdsStation
 
 
 ACARS_LOG_LIMIT = 100

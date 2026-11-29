@@ -1,16 +1,16 @@
-import pathlib
 import struct
-import sys
 import unittest
 
 import numpy as np
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-
-from demodulation import AUDIO_RATE, DEMO_FM, DEMO_STEREO_HZ, BroadcastFM, ChannelDemodulator, DemoStereo, demo_iq, signal
-from listening import CaptureUnavailable, IQCapture, Listening, bookmark_tune, validate_tune
-from rds import (BIT_RATE, BIT_WEIGHTS, OFFSET_C_PRIME, OFFSETS, RDS_RATE, SAMPLES_PER_BIT,
-                 RdsAlternativeFrequencies, RdsDecoder, RdsGroups, RdsText, checkword, recover_word)
+from src.spectrum.backend.demodulation import (
+    AUDIO_RATE, DEMO_FM, DEMO_STEREO_HZ, BroadcastFM, ChannelDemodulator, DemoStereo, demo_iq, signal,
+)
+from src.spectrum.backend.listening import CaptureUnavailable, IQCapture, Listening, bookmark_tune, validate_tune
+from src.spectrum.backend.rds import (
+    BIT_RATE, BIT_WEIGHTS, OFFSET_C_PRIME, OFFSETS, RDS_RATE, SAMPLES_PER_BIT,
+    RdsAlternativeFrequencies, RdsDecoder, RdsGroups, RdsText, checkword, recover_word,
+)
 
 
 @unittest.skipIf(signal is None, "FM requires SciPy")

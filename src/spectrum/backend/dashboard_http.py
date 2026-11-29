@@ -5,10 +5,10 @@ from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
-from bookmarks import BookmarkAPI
-from listening import CaptureUnavailable, bookmark_tune, validate_tune
-from receiver import MAX_AVERAGES
-from sweep_plan import HIGH, LOW
+from .bookmarks import BookmarkAPI
+from .listening import CaptureUnavailable, bookmark_tune, validate_tune
+from .receiver import MAX_AVERAGES
+from .sweep_plan import HIGH, LOW
 
 
 class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):

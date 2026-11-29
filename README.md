@@ -18,14 +18,16 @@ npm run build
 Install Python 3 and NumPy on the receiver computer. To try the dashboard with **simulated RF data**, run:
 
 ```sh
-python3 src/spectrum/server.py --demo
+python3 -m src.spectrum.backend --demo
 ```
 
 For the live dashboard, install UHD with its Python bindings on the computer connected to the radio, then run:
 
 ```sh
-python3 src/spectrum/server.py --antenna TX/RX --fpga-band-sweep
+python3 -m src.spectrum.backend --antenna TX/RX --fpga-band-sweep
 ```
+
+Existing scripts and service definitions can use the launcher at `src/spectrum/server.py` with the same arguments.
 
 Open the [local dashboard](http://127.0.0.1:8000). The live command starts on **RF A · TX/RX** and loads the bundled FPGA image into RAM. Use **RX antenna** in the dashboard to switch between TX/RX and RX2 on RF A or RF B. The spectrum and active channel use the selected input. A switch briefly pauses capture while the new input starts. To set the starting port, use `--antenna A:TX/RX`, `A:RX2`, `B:TX/RX`, or `B:RX2`. Omit `--fpga-band-sweep` for ordinary UHD operation.
 
@@ -112,7 +114,7 @@ new fields are added.
 Use stock UHD with the bundled sweep image.
 
 ```sh
-python3 src/spectrum/server.py --antenna TX/RX --fpga-band-sweep --gain-table unified
+python3 -m src.spectrum.backend --antenna TX/RX --fpga-band-sweep --gain-table unified
 ```
 
 The FPGA supplies the 1.3–4 GHz AD9361 table whenever UHD loads a gain table. UHD still selects the RF input and gain index and runs calibration. Omit `--gain-table unified` to use stock tables.
@@ -129,7 +131,7 @@ Start the Python demo or live receiver in one terminal, then run `npm run dev` i
 | `npm run preview` | Preview the build through Vite with the same API proxy. |
 | `npm run lint` | Check JavaScript, JSX and React hook dependencies. |
 | `npm test` | Test range logic, binary trace decoding, trace selection and bookmark flag placement. |
-| `python3 -m unittest discover -s src/spectrum/tests -p 'test_*.py' -v` | Test bookmarks, HTTP operations and channel demodulation without a radio. |
+| `python3 -m unittest discover -s src/spectrum/backend/tests -p 'test_*.py' -v` | Test bookmarks, HTTP operations and channel demodulation without a radio. |
 | `npx playwright install chromium` | Install Chromium for the browser tests. |
 | `npm run test:browser` | Test a fresh production build after running `npm run build`. The suite uses SciPy for channel playback tests and starts its own Python demo with an isolated in-memory bookmark database on port 18742. |
 
@@ -137,12 +139,13 @@ Set `SPECTRUM_BROWSER_PATH` when running the browser tests to use a compatible l
 
 ### Follow the data
 
+- [src/spectrum/frontend](src/spectrum/frontend) contains the React dashboard and its tests. [src/spectrum/backend](src/spectrum/backend) contains the Python receiver service and its tests. [src/firmware](src/firmware) contains the FPGA project.
 - [main.jsx](src/spectrum/frontend/src/main.jsx) mounts React and offers a reload if rendering fails. [Dashboard.jsx](src/spectrum/frontend/src/Dashboard.jsx) assembles the page, owns the visible frequency range, and connects the controls to the receiver.
 - [useSweep.js](src/spectrum/frontend/src/useSweep.js) polls for sweep metadata and reads the matching binary payload through [receiverApi.js](src/spectrum/frontend/src/receiverApi.js). [spectrumData.js](src/spectrum/frontend/src/spectrumData.js) decodes detail bins and picks the display resolution. The hook tracks the latest capture separately from the displayed frame so freeze can hold the display while capture continues.
 - [SpectrumPanel.jsx](src/spectrum/frontend/src/SpectrumPanel.jsx) owns the trace source and peak toggle. Its chart components handle pointer and keyboard input, then draw to canvas. The waterfall keeps its color range in React and its per-row power history in [waterfallCanvas.js](src/spectrum/frontend/src/waterfallCanvas.js).
 - [ChannelPanel.jsx](src/spectrum/frontend/src/ChannelPanel.jsx) renders the tuning controls and channel output, with stereo and RDS readings in [BroadcastDetails.jsx](src/spectrum/frontend/src/BroadcastDetails.jsx). [useChannelReceiver.js](src/spectrum/frontend/src/useChannelReceiver.js) manages channel edits and audio playback. [channelSettings.js](src/spectrum/frontend/src/channelSettings.js) defines the mode presets, converts form values and checks whether the channel fits the capture.
 - Add a capture tool in [SpectrumPanel.jsx](src/spectrum/frontend/src/SpectrumPanel.jsx) or a receiver setting in [ReceiverControls.jsx](src/spectrum/frontend/src/ReceiverControls.jsx), where gain and averaging drafts are kept. Edit [dashboard.css](src/spectrum/frontend/src/dashboard.css) for layout and controls, or the chart renderers for colors and axes inside canvas.
-- [server.py](src/spectrum/server.py) configures and starts the receiver service. Make API changes in [receiverApi.js](src/spectrum/frontend/src/receiverApi.js) and the corresponding handlers in [dashboard_http.py](src/spectrum/dashboard_http.py). [sweep.py](src/spectrum/sweep.py) runs acquisition and publishes frames using the capture geometry in [sweep_plan.py](src/spectrum/sweep_plan.py) and the live or demo capture in [receiver.py](src/spectrum/receiver.py).
+- [backend/server.py](src/spectrum/backend/server.py) configures and starts the receiver service. Make API changes in [receiverApi.js](src/spectrum/frontend/src/receiverApi.js) and the corresponding handlers in [dashboard_http.py](src/spectrum/backend/dashboard_http.py). [sweep.py](src/spectrum/backend/sweep.py) runs acquisition and publishes frames using the capture geometry in [sweep_plan.py](src/spectrum/backend/sweep_plan.py) and the live or demo capture in [receiver.py](src/spectrum/backend/receiver.py).
 
 For example, scrolling in the waterfall updates the visible band immediately. [useFocusRequest.js](src/spectrum/frontend/src/useFocusRequest.js) waits for the wheel gesture to settle and posts the new band. When polling receives a matching capture, React updates the trace and the waterfall adds a row. On reload, the initial range comes from the Python receiver's current focus. The dashboard uses no browser storage.
 

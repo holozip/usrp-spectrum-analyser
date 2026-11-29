@@ -5,11 +5,11 @@ from collections import defaultdict, deque
 
 import numpy as np
 
-from demodulation import DemoStereo, demo_iq
-from fpga_sweep import BandSweep
-from listening import ChannelTap, IQCapture, Listening
-from receiver import MAX_RATE, Demo, Receiver, spectrum_power
-from sweep_plan import (
+from .demodulation import DemoStereo, demo_iq
+from .fpga_sweep import BandSweep
+from .listening import ChannelTap, IQCapture, Listening
+from .receiver import MAX_RATE, Demo, Receiver, spectrum_power
+from .sweep_plan import (
     BINS_PER_OVERVIEW, DETAIL_WIDTH, FFT_SIZE, HIGH, LOW,
     captures, continuous_plan, offset_hop_plan, scan_range,
 )
