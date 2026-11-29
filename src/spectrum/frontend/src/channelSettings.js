@@ -9,11 +9,12 @@ export const MODES = {
   am: {label: 'AM · Amplitude modulation', width: 10000, min: 3000, max: 20000},
   acars: {label: 'ACARS · Aircraft data link', width: 10000, min: 8000, max: 20000},
   pager: {label: 'Pager · POCSAG / FLEX', width: 20000, min: 10000, max: 25000},
+  telemetry: {label: 'Telemetry · VHF pulse packets', width: 20000, min: 10000, max: 25000},
   iq: {label: 'IQ · Complex samples', width: 25000, min: 1000, max: 40000},
 };
 
 export function isAudioMode(mode) {
-  return Boolean(mode && !['iq', 'acars', 'pager'].includes(mode));
+  return Boolean(mode && !['iq', 'acars', 'pager', 'telemetry'].includes(mode));
 }
 
 export function defaultChannelSetting(frequency, mode, bandwidth) {

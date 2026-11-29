@@ -247,7 +247,7 @@ test('channel selection and demodulation reuse the running IQ capture', async ({
     const spectrum = page.locator('#plot');
     const surveyLabel = await spectrum.getAttribute('aria-label');
     await expect(panel.getByLabel('Frequency (MHz)')).toHaveValue('98.4');
-    await expect(panel.getByLabel('Demodulator').locator('option')).toHaveCount(9);
+    await expect(panel.getByLabel('Demodulator').locator('option')).toHaveCount(10);
     const plot = await spectrum.boundingBox();
     expect((await panel.boundingBox()).x).toBeGreaterThanOrEqual(plot.x + plot.width);
     await page.mouse.click(plot.x + 58 + (plot.width - 78) * 0.25, plot.y + plot.height / 2);

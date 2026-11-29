@@ -159,11 +159,12 @@ leaves the channel outside the running capture.
 | GET | `/api/listen/iq` | Stream framed complex float32, interleaved little-endian I then Q at 48 kS/s. Requires active IQ mode. |
 | GET | `/api/listen/acars` | Returns `{"messages": [...]}` with up to 100 VHF ACARS blocks, newest first. |
 | GET | `/api/listen/paging` | Returns `{"messages": [...]}` with up to 100 decoded pager messages, newest first. |
+| GET | `/api/listen/telemetry` | Returns `{"messages": [...]}` with up to 100 CRC-validated VHF telemetry packets, newest first. |
 
 `frequency_hz` is an integer in 70 MHz–6 GHz. It marks the carrier edge for
-`usb` and `lsb` and the filter centre for `nfm`, `wfm`, `wfm_stereo`, `am`, `acars`, `pager`, and `iq`.
+`usb` and `lsb` and the filter centre for `nfm`, `wfm`, `wfm_stereo`, `am`, `acars`, `pager`, `telemetry`, and `iq`.
 `filter_hz` is an optional integer. Defaults are 2,700 Hz for USB and LSB,
-12,500 Hz for NFM, 200,000 Hz for WFM mono, 220,000 Hz for WFM Stereo, 10,000 Hz for AM and ACARS, 20,000 Hz for Pager, and 25,000 Hz for IQ.
+12,500 Hz for NFM, 200,000 Hz for WFM mono, 220,000 Hz for WFM Stereo, 10,000 Hz for AM and ACARS, 20,000 Hz for Pager and Telemetry, and 25,000 Hz for IQ.
 `squelch_dbfs` is an integer from −140 to 0 or `null` for off. FM audio accepts
 `deemphasis_us` of 50 (default) or 75. An acknowledged `revision` is applied
 when it matches `applied_revision`. Errors use `{"error":"…"}`.
@@ -194,6 +195,14 @@ received page. Each page contains `id`, UTC `received_at`, tuned `frequency_hz`,
 `protocol`, `baud`, capcode `address`, message `kind` and `text`, and `function`
 for POCSAG. Tone-only pages have empty text. The log stays in memory across
 channel changes and browser reloads and resets when the receiver restarts.
+
+Telemetry mode recognizes the Manchester-coded 2-FSK bursts observed on
+153.100 MHz. It accepts 12-byte frames starting with `50 08` after UART framing
+and CRC-16/MODBUS verification. The CRC covers the length and payload bytes.
+Each packet contains `id`, UTC `received_at`, tuned `frequency_hz`, a 24-bit
+`transmitter_id`, the inferred 24-bit `pulse_count`, and the entire frame
+as space-separated `raw_hex`. `telemetry_revision` increments for each
+accepted packet. The log resets on receiver restart.
 
 Both broadcast modes report `broadcast` telemetry in `/api/listen` and the
 `listen` object of `/api/sweep`. `stereo_locked` reports stereo audio lock,

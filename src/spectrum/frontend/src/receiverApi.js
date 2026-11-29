@@ -22,6 +22,10 @@ export function fetchPagingLog(signal) {
   return fetchJson('/api/listen/paging', {signal});
 }
 
+export function fetchTelemetryLog(signal) {
+  return fetchJson('/api/listen/telemetry', {signal});
+}
+
 export function fetchBandTimeline(signal) {
   return fetchJson('/api/band-monitor', {signal});
 }

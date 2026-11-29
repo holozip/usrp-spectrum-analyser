@@ -23,6 +23,7 @@ CHANNEL_MODES = {
     "am": {"default": 10_000, "min": 3_000, "max": 20_000},
     "acars": {"default": 10_000, "min": 8_000, "max": 20_000},
     "pager": {"default": 20_000, "min": 10_000, "max": 25_000},
+    "telemetry": {"default": 20_000, "min": 10_000, "max": 25_000},
     "iq": {"default": 25_000, "min": 1_000, "max": 40_000},
     "nfm": {"default": 12_500, "min": 8_000, "max": 30_000},
     "wfm": {"default": 200_000, "min": 140_000, "max": 240_000},
@@ -173,6 +174,8 @@ class ChannelDemodulator:
     def __init__(self, rate, offset, mode, bandwidth, deemphasis, rds_station=None):
         if mode == "acars":
             mode = "am"
+        elif mode == "telemetry":
+            mode = "iq"
         self.mode = mode
         sideband_offset = {"usb": bandwidth / 2, "lsb": -bandwidth / 2}.get(mode, 0)
         self.rotation = -2 * np.pi * (offset + sideband_offset) / rate

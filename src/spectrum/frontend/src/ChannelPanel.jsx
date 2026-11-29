@@ -36,17 +36,18 @@ function ChannelForm({draft, edit, pending, active, canStart, tune}) {
     </select></label>}
     {!active && <button type="submit" disabled={pending || !canStart}>
       {mode === 'acars' ? 'Start ACARS decoding' : mode === 'pager' ? 'Start pager decoding'
-        : mode === 'iq' ? 'Start IQ stream' : 'Listen'}
+        : mode === 'telemetry' ? 'Start telemetry decoding' : mode === 'iq' ? 'Start IQ stream' : 'Listen'}
     </button>}
   </form>;
 }
 
-export function ChannelPanel({receiver, stop, close}) {
+export function ChannelPanel({receiver, stop, close, openOutput}) {
   const {active, state, capture, pending, error, configure, audio, volume, changeVolume, play, pause, draft, edit, selection} = receiver;
   const ready = validSettings(selection) && fitsCapture(selection, capture);
   const iq = active && state.settings.mode === 'iq';
   const acars = active && state.settings.mode === 'acars';
   const pager = active && state.settings.mode === 'pager';
+  const telemetry = active && state.settings.mode === 'telemetry';
   const pagingUnavailable = draft.mode === 'pager' && !state?.paging_available;
   const stereo = active && state.settings.mode === 'wfm_stereo';
   const broadcast = stereo || (active && state.settings.mode === 'wfm');
@@ -55,7 +56,7 @@ export function ChannelPanel({receiver, stop, close}) {
   const snr = tuning ? null : state?.snr_db;
   const status = active && (!fitsCapture(state.settings, capture) ? 'Waiting for the selected channel in the IQ capture'
     : state.error ? 'Demodulation paused' : tuning ? 'Starting…' : iq ? 'Streaming IQ' : acars ? 'Decoding ACARS'
-      : pager ? 'Decoding POCSAG / FLEX'
+      : pager ? 'Decoding POCSAG / FLEX' : telemetry ? 'Decoding telemetry'
       : state.squelched ? 'Squelched' : audio || 'Audio paused');
   return <SidebarPanel id="channel-panel" label="Channel controls" title="Channel"
     closeLabel="Close channel controls" close={close}>
@@ -77,7 +78,8 @@ export function ChannelPanel({receiver, stop, close}) {
       </div>
       {broadcast && <BroadcastDetails stereo={stereo} broadcast={state.broadcast} />}
       {iq ? <label>IQ stream URL<input readOnly value={new URL('/api/listen/iq', window.location.href).href}
-        onFocus={event => event.target.select()} /><span>48 kS/s · complex float32</span></label> : !acars && !pager && <>
+        onFocus={event => event.target.select()} /><span>48 kS/s · complex float32</span></label>
+        : isAudioMode(state.settings.mode) && <>
         <label>Volume<input type="range" min="0" max="1" step="0.01" value={volume}
           onChange={event => changeVolume(event.target.valueAsNumber)} /></label>
         {audio && audio !== 'Could not start browser audio'
@@ -85,7 +87,8 @@ export function ChannelPanel({receiver, stop, close}) {
           : <button type="button" disabled={pending} onClick={play}>Play audio</button>}
       </>}
       <button type="button" disabled={pending} onClick={stop}>
-        {acars ? 'Stop ACARS decoding' : pager ? 'Stop pager decoding' : iq ? 'Stop IQ stream' : 'Stop listening'}
+        {acars ? 'Stop ACARS decoding' : pager ? 'Stop pager decoding' : telemetry ? 'Stop telemetry decoding'
+          : iq ? 'Stop IQ stream' : 'Stop listening'}
       </button>
     </div>}
     {(acars || (!active && draft.mode === 'acars')) && <Suspense fallback={<p>Loading ACARS messages…</p>}>
@@ -93,6 +96,8 @@ export function ChannelPanel({receiver, stop, close}) {
     </Suspense>}
     {state?.paging_available && (pager || (!active && draft.mode === 'pager')) &&
       <PagingLog revision={state.paging_revision} decoding={pager && !state.error} />}
+    {(telemetry || (!active && draft.mode === 'telemetry')) && <button type="button"
+      onClick={openOutput}>Open telemetry output</button>}
     {(error || state?.error) && <p className="input-error" role="alert">{error || state.error}</p>}
   </SidebarPanel>;
 }

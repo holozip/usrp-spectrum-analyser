@@ -10,6 +10,7 @@ import {useBookmarks} from './useBookmarks.js';
 import {observeBookmarkNavigation} from './bookmarkNavigation.js';
 import {newBookmarkDraft} from './bookmarkSelection.js';
 import {ChannelPanel} from './ChannelPanel.jsx';
+import {TelemetryOutput} from './TelemetryOutput.jsx';
 import {BandMonitorPanel} from './BandMonitorPanel.jsx';
 import {bookmarkChannelSetting} from './channelSettings.js';
 import {writeBandMonitor} from './receiverApi.js';
@@ -83,6 +84,7 @@ export default function Dashboard() {
   const focus = useFocusRequest();
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
   const [bandOpen, setBandOpen] = useState(false);
+  const [outputOpen, setOutputOpen] = useState(false);
   const [selectedBookmarks, setSelectedBookmarks] = useState(null);
   const [bookmarkDraft, setBookmarkDraft] = useState(null);
   const [bookmarkBusy, setBookmarkBusy] = useState(false);
@@ -93,6 +95,7 @@ export default function Dashboard() {
   const bookmarksToggle = useRef(null);
   const channelToggle = useRef(null);
   const bandToggle = useRef(null);
+  const outputToggle = useRef(null);
   const revision = latest?.navigation_revision;
   const receiverFocus = latest?.focus;
   const cancelFocusDelay = focus.cancelDelay;
@@ -218,6 +221,11 @@ export default function Dashboard() {
     channelToggle.current?.focus();
   }
 
+  function closeOutput() {
+    setOutputOpen(false);
+    outputToggle.current?.focus();
+  }
+
   function closeBand() {
     setBandOpen(false);
     bandToggle.current?.focus();
@@ -253,9 +261,11 @@ export default function Dashboard() {
         latest={latest} disconnected={disconnected} antenna={antenna} gain={gain} averages={averages}
         canReset={!channel.pending && (channel.active || view !== null || Boolean(focus.error))}
         resetRange={() => channel.active ? stopListening(true) : commitRange(null)}
+        outputOpen={outputOpen} outputToggle={outputToggle}
+        toggleOutput={() => outputOpen ? closeOutput() : setOutputOpen(true)}
       />
       <div className={'spectrum-workspace' + (bookmarksOpen ? ' bookmarks-open' : '')
-        + (channel.open || bandOpen ? ' receiver-panel-open' : '')}>
+        + (channel.open || bandOpen || outputOpen ? ' receiver-panel-open' : '')}>
       <SpectrumPanel
         latest={latest} shown={shown} view={view} frozen={frozen} status={connectionStatus(latest, frozen, disconnected)}
         toggleFreeze={toggleFreeze} previewRange={previewRange} commitRange={commitRange}
@@ -279,8 +289,12 @@ export default function Dashboard() {
         bookmarkSelection={bookmarkSelection}
         bookmarkActions={bookmarkActions}
       />
-      {(channel.open || bookmarksOpen || band) && <div className="receiver-sidebar" hidden={!channel.open && !bookmarksOpen && !bandOpen}>
-      {channel.open && <ChannelPanel receiver={channel} stop={() => stopListening()} close={closeChannel} />}
+      {(channel.open || bookmarksOpen || band || outputOpen) &&
+        <div className="receiver-sidebar" hidden={!channel.open && !bookmarksOpen && !bandOpen && !outputOpen}>
+      {outputOpen && <TelemetryOutput listen={latest?.listen} receiverId={band?.archive_id}
+        disconnected={disconnected} close={closeOutput} />}
+      {channel.open && <ChannelPanel receiver={channel} stop={() => stopListening()} close={closeChannel}
+        openOutput={() => setOutputOpen(true)} />}
       {band && <BandMonitorPanel state={band} demo={latest.demo} configure={configureBand}
         close={closeBand} open={bandOpen} playback={bandPlayback} />}
       {bookmarksOpen && <BookmarkPanel store={bookmarks} close={closeBookmarks}

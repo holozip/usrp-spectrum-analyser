@@ -36,6 +36,8 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
             self.reply_json(200, self.receiver_state.listening.acars_log())
         elif self.path == "/api/listen/paging":
             self.reply_json(200, self.receiver_state.listening.paging_log())
+        elif self.path == "/api/listen/telemetry":
+            self.reply_json(200, self.receiver_state.listening.telemetry_log())
         elif self.path in ("/api/listen/audio", "/api/listen/iq"):
             self.stream_channel(iq=self.path.endswith("/iq"))
         elif path == "/api/band-monitor":

@@ -51,6 +51,17 @@ p { color: #a7babd; margin: 5px 0 0; }
 .acars-raw-block { margin-top: 7px; padding: 6px; border-radius: 4px; background: #101519; }
 .acars-message-text, .paging-message-text { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere;
   color: #ecf4f3; font: .75rem/1.4 ui-monospace, monospace; }
+.telemetry-packets { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 8px; }
+.telemetry-packets li { padding: 8px; border: 1px solid #35454a; border-radius: 7px; }
+.telemetry-packets h3 { margin: 0; font-size: .95rem; }
+.telemetry-reception { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: .78rem; font-variant-numeric: tabular-nums; }
+.output-fields { margin: 10px 0; font-size: .85rem; }
+.output-fields div { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.output-fields dt { color: #a7babd; }
+.output-fields dd { margin: 0; font-variant-numeric: tabular-nums; }
+.output-verified { color: #79e4ce; font-size: .8rem; }
+.output-raw { margin-top: 8px; font-size: .8rem; }
+.output-raw pre { margin: 3px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .channel-signal { display: grid; gap: 5px; font-variant-numeric: tabular-nums; }
 .channel-signal dl { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 0; }
 .channel-signal dd { margin: 3px 0 0; color: #ecf4f3; font-weight: 600; }
@@ -206,6 +217,7 @@ button:focus-visible, select:focus-visible, input:focus-visible {
 .spectrum-workspace.receiver-panel-open:not(.bookmarks-open) { grid-template-columns: minmax(0, 1fr) minmax(260px, 310px); }
 .receiver-sidebar { display: flex; flex-direction: column; gap: 8px; min-height: 0; min-width: 0; }
 .receiver-sidebar[hidden] { display: none; }
+.receiver-sidebar > #output-tabpanel { flex: 1 1 220px; }
 .receiver-sidebar > #channel-panel { flex: 0 1 auto; }
 .receiver-sidebar > #band-monitor-panel { flex: 1 1 240px; }
 .receiver-sidebar > #bookmarks-panel { flex: 1 1 220px; }

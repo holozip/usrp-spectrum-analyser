@@ -12,10 +12,12 @@ from .acars import AcarsDecoder
 from .demodulation import AUDIO_RATE, BROADCAST_FM_MODES, CHANNEL_MODES, ChannelDemodulator, signal
 from .paging import PAGING_SETUP, PagingDecoder
 from .rds import RdsStation
+from .telemetry import TelemetryDecoder
 
 
 ACARS_LOG_LIMIT = 100
 PAGING_LOG_LIMIT = 100
+TELEMETRY_LOG_LIMIT = 100
 
 
 @dataclass(frozen=True)
@@ -28,7 +30,7 @@ class Tune:
 
     @property
     def audio_channels(self):
-        return 0 if self.mode in ("iq", "acars", "pager") else 2 if self.mode == "wfm_stereo" else 1
+        return 0 if self.mode in ("iq", "acars", "pager", "telemetry") else 2 if self.mode == "wfm_stereo" else 1
 
     @property
     def sample_size(self):
@@ -90,7 +92,7 @@ def validate_tune(value, low, high):
         raise ValueError("Expected a channel frequency and mode, with optional filter, squelch and de-emphasis")
     mode = value["mode"]
     if not isinstance(mode, str) or mode not in CHANNEL_MODES:
-        raise ValueError("Choose USB, LSB, NFM, WFM, WFM Stereo, AM, ACARS, Pager or IQ")
+        raise ValueError("Choose USB, LSB, NFM, WFM, WFM Stereo, AM, ACARS, Pager, Telemetry or IQ")
     preset = CHANNEL_MODES[mode]
     width = value.get("filter_hz", preset["default"])
     if type(width) is not int or not preset["min"] <= width <= preset["max"]:
@@ -131,6 +133,8 @@ class Listening:
         self.paging_binary = paging_binary
         self.paging_messages = deque(maxlen=PAGING_LOG_LIMIT)
         self.paging_revision = 0
+        self.telemetry_messages = deque(maxlen=TELEMETRY_LOG_LIMIT)
+        self.telemetry_revision = 0
         self.error = None
 
     def snapshot(self):
@@ -144,6 +148,7 @@ class Listening:
                     "audio_channels": self.request.audio_channels if self.request else 0,
                     "audio_epoch": self.epoch, "broadcast": self.broadcast, "acars_revision": self.acars_revision,
                     "paging_available": self.paging_binary is not None, "paging_revision": self.paging_revision,
+                    "telemetry_revision": self.telemetry_revision,
                     "error": self.error}
 
     def acars_log(self):
@@ -153,6 +158,10 @@ class Listening:
     def paging_log(self):
         with self.condition:
             return {"messages": list(reversed(self.paging_messages))}
+
+    def telemetry_log(self):
+        with self.condition:
+            return {"messages": list(reversed(self.telemetry_messages))}
 
     def configure(self, request, focus):
         with self.condition:
@@ -236,7 +245,7 @@ class Listening:
                 return self.rds_station
             return None
 
-    def publish(self, revision, epoch, pcm, power, squelched, broadcast=None, snr=None, acars=()):
+    def publish(self, revision, epoch, pcm, power, squelched, broadcast=None, snr=None, acars=(), telemetry=()):
         with self.condition:
             if revision == self.revision and epoch == self.epoch:
                 self.applied_revision = revision
@@ -249,6 +258,13 @@ class Listening:
                         self.acars_revision += 1
                         self.acars_messages.append({
                             **message, "id": self.acars_revision, "frequency_hz": self.request.frequency_hz,
+                            "received_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                        })
+                elif self.request and self.request.mode == "telemetry":
+                    for packet in telemetry:
+                        self.telemetry_revision += 1
+                        self.telemetry_messages.append({
+                            **packet, "id": self.telemetry_revision, "frequency_hz": self.request.frequency_hz,
                             "received_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
                         })
                 else:
@@ -368,6 +384,7 @@ class ChannelTap:
         dsp = None
         acars = None
         pager = None
+        telemetry = None
         try:
             while not self.stopping.is_set():
                 try:
@@ -400,6 +417,7 @@ class ChannelTap:
                                                  request.mode, request.filter_hz, request.deemphasis_us,
                                                  rds_station=self.listening.read_rds_station(revision, epoch))
                         acars = AcarsDecoder(AUDIO_RATE) if request.mode == "acars" else None
+                        telemetry = TelemetryDecoder() if request.mode == "telemetry" else None
                         if request.mode == "pager":
                             pager = PagingDecoder(self.listening.paging_binary)
                         version = block_version
@@ -412,6 +430,9 @@ class ChannelTap:
                     elif acars is not None:
                         self.listening.publish(revision, epoch, b"", power, False, snr=dsp.snr_db,
                                                acars=acars.process(output))
+                    elif telemetry is not None:
+                        self.listening.publish(revision, epoch, b"", power, False, snr=dsp.snr_db,
+                                               telemetry=telemetry.process(output))
                     elif request.mode == "iq":
                         self.listening.publish(revision, epoch, output.astype("<c8", copy=False).tobytes(),
                                                power, False, snr=dsp.snr_db)
