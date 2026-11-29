@@ -1,4 +1,6 @@
 """Frequency grids and capture plans for swept and continuous acquisition."""
+from dataclasses import dataclass
+
 import numpy as np
 
 LOW, HIGH = 70e6, 6e9
@@ -8,6 +10,24 @@ DETAIL_BINS = DISPLAY_BINS * BINS_PER_OVERVIEW
 OVERVIEW_WIDTH = (HIGH - LOW) / DISPLAY_BINS
 DETAIL_WIDTH = (HIGH - LOW) / DETAIL_BINS
 FFT_SIZE = 16384
+FIXED_TUNING_RATE = 56e6
+# Increasing span, with an even decimation ratio to retain a half-band filter.
+FIXED_TUNING_STEPS = (
+    (1_000_000, 16), (1_100_000, 14), (1_300_000, 12), (1_600_000, 10),
+    (2_000_000, 8), (2_600_000, 6), (4_000_000, 4), (8_000_000, 2),
+)
+ZOOM_CLOCK_STEPS = ((22_000_000, 32e6), (28_000_000, 40e6), (32_000_000, 48e6), (36_000_000, 52e6))
+SPAN_TOLERANCE_HZ = 1e-5  # Allow for subtracting fractional endpoints near 6 GHz.
+
+
+@dataclass(frozen=True)
+class ContinuousPlan:
+    center: float
+    rate: float
+    master_clock: float
+    fft_size: int = FFT_SIZE
+    grid: tuple[float, float, int, int] | None = None
+    full_window: bool = False
 
 
 def captures(rate, bandwidth, paired=False):
@@ -61,9 +81,45 @@ def scan_range(centers, focus, paired=False):
     return low, high, first, end - first, centers[left:right]
 
 
-def continuous_plan(focus, rate, bandwidth):
-    if focus is None or rate != 56e6 or focus[1] - focus[0] > min(rate, bandwidth):
+def fixed_tuning_spans(rate, bandwidth, master_clock):
+    if rate != FIXED_TUNING_RATE:
+        return ()
+    limit = min(rate, bandwidth)
+    steps = tuple(span for span, _ in (*FIXED_TUNING_STEPS, *ZOOM_CLOCK_STEPS)
+                  if span < limit) if master_clock == rate else ()
+    return (*steps, limit)
+
+
+def focus_clock(focus, rate, base_clock):
+    if focus is not None and rate == base_clock == FIXED_TUNING_RATE:
+        span = focus[1] - focus[0]
+        if span > FIXED_TUNING_STEPS[-1][0] + SPAN_TOLERANCE_HZ:
+            for limit, clock in ZOOM_CLOCK_STEPS:
+                if span <= limit + SPAN_TOLERANCE_HZ:
+                    return clock
+    return base_clock
+
+
+def continuous_plan(focus, rate, bandwidth, master_clock):
+    if focus is None or rate != FIXED_TUNING_RATE:
         return None
+    span = focus[1] - focus[0]
+    if span > min(rate, bandwidth) + SPAN_TOLERANCE_HZ:
+        return None
+    midpoint = sum(focus) / 2
+    if master_clock == rate:
+        for max_span, decimation in FIXED_TUNING_STEPS:
+            if span <= max_span + SPAN_TOLERANCE_HZ:
+                stream_rate = rate / decimation
+                # Keep the entire view between 5% and 35% of the IQ rate from DC.
+                offset = 0.20 * stream_rate
+                center = midpoint - offset if midpoint - offset >= LOW else midpoint + offset
+                # Match the former 427/214 Hz spacing and capture time at close zoom.
+                fft_size = FFT_SIZE // 2 if decimation == 16 and span > 500e3 else FFT_SIZE
+                return ContinuousPlan(center, stream_rate, master_clock, fft_size)
+        clock = focus_clock(focus, rate, master_clock)
+        if clock != master_clock:
+            return ContinuousPlan(midpoint + clock / (2 * FFT_SIZE), clock, clock, full_window=True)
     # Keep the usual display grid and let pairs of bins form the overview.
     first = max(0, 2 * int(np.floor((focus[0] - LOW) / (2 * DETAIL_WIDTH))))
     end = min(DETAIL_BINS, 2 * int(np.ceil((focus[1] - LOW) / (2 * DETAIL_WIDTH))))
@@ -74,8 +130,10 @@ def continuous_plan(focus, rate, bandwidth):
     outer = 0.35 * min(rate, bandwidth) - margin
     if high <= low or high - low > outer - inner:
         # A wide view exposes the full FFT, including DC and filter roll-off.
-        center = (focus[0] + focus[1]) / 2 + rate / (2 * FFT_SIZE)
-        return center, None, None, None, FFT_SIZE
+        return ContinuousPlan(midpoint + rate / (2 * FFT_SIZE), rate, master_clock, full_window=True)
     gap = (inner + outer - (high - low)) / 2
     center = low - gap if low - gap >= LOW else high + gap
-    return center, low, high, first, end - first
+    if span <= 2e6:
+        # Preserve higher resolution if continuous capture uses a different clock.
+        return ContinuousPlan(center, rate, master_clock, 65536 if span <= 500e3 else 32768)
+    return ContinuousPlan(center, rate, master_clock, grid=(low, high, first, end - first))

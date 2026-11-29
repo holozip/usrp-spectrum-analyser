@@ -45,8 +45,24 @@ Vivado is needed only to rebuild the image. To install a system-wide copy, run `
 - Hover to read frequency and the displayed bin width. The plot toolbox contains **Peak hold** and **Freeze trace**. Freezing pauses the display while the receiver keeps collecting samples. Use **Peak hold** to show or hide the amber trace, which retains recent peaks for roughly 200–400 ms. The waterfall shows frequency horizontally and recent sweeps vertically, with the newest row at the top.
 - Drag either handle on the waterfall color scale to adjust its lower or upper dBFS limit. The colors update across the visible history.
 - **Image reject** displays the lowest reading at each frequency across three sweeps. It uses the normal plan and two plans shifted by up to +5 and −5 MHz. Choose **Raw A**, **Raw B**, or **Raw C** to inspect unmodified data, including bursts seen in only one sweep. Images that land at the same frequency in all three sweeps can remain visible.
-- The sweep uses 56 MS/s, 56 MHz analog bandwidth, and a 16,384-point FFT by default. FFT spacing is 3.42 kHz. The stitched sweep's finest display bins are 3.77 kHz. Continuous views at 2 MHz or narrower decimate to 14 MS/s and use a 32,768-point FFT (427 Hz spacing). At 500 kHz or narrower, a 65,536-point FFT gives 214 Hz spacing. The master clock and analog bandwidth stay at 56 MHz.
+- The default sweep uses 56 MS/s, 56 MHz analog bandwidth, and a 16,384-point FFT with 3.42 kHz spacing. The finest stitched display bins are 3.77 kHz. Fixed tuning uses the lowest row that covers the view. The receiver switches clocks once the focus has settled for 250 ms, briefly pausing RX. At 8 MHz or less, it decimates from a 56 MHz clock. FFT spacing is at most 427 Hz at spans of 2 MHz or less and about 214 Hz at 500 kHz or less.
 - **FFT averages** sets the number of FFT blocks averaged per capture, from 1 to 32. The default is 8. Higher counts smooth the noise floor and take longer to capture. Use `--averages N` to set the starting value.
+
+| Maximum visible span (MHz) | Master clock (MHz) | Sample rate (MS/s) |
+| ---: | ---: | ---: |
+| 56 | 56 | 56 |
+| 36 | 52 | 52 |
+| 32 | 48 | 48 |
+| 28 | 40 | 40 |
+| 22 | 32 | 32 |
+| 8 | 56 | 28 |
+| 4 | 56 | 14 |
+| 2.6 | 56 | 9.333 |
+| 2 | 56 | 7 |
+| 1.6 | 56 | 5.6 |
+| 1.3 | 56 | 4.667 |
+| 1.1 | 56 | 4 |
+| 1 | 56 | 3.5 |
 
 ## Select a channel
 
@@ -131,7 +147,7 @@ Start the Python demo or live receiver in one terminal, then run `npm run dev` i
 | `npm run preview` | Preview the build through Vite with the same API proxy. |
 | `npm run lint` | Check JavaScript, JSX and React hook dependencies. |
 | `npm test` | Test range logic, binary trace decoding, trace selection and bookmark flag placement. |
-| `python3 -m unittest discover -s src/spectrum/backend/tests -p 'test_*.py' -v` | Test bookmarks, HTTP operations and channel demodulation without a radio. |
+| `python3 -m unittest discover -s src/spectrum/backend/tests -p 'test_*.py' -v` | Test bookmarks, HTTP operations, sweep planning and channel demodulation without a radio. |
 | `npx playwright install chromium` | Install Chromium for the browser tests. |
 | `npm run test:browser` | Test a fresh production build after running `npm run build`. The suite uses SciPy for channel playback tests and starts its own Python demo with an isolated in-memory bookmark database on port 18742. |
 

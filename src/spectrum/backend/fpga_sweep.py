@@ -206,6 +206,14 @@ class BandSweep:
         self.calibration_count = self.control.calibration_status()[0]
         self.after_continuous = True
 
+    def change_clock(self, clock, rate):
+        self.control.leave()
+        self.receiver.change_clock(clock, rate)
+        self.calibration_count = self.control.calibration_status()[0]
+        # The first sweep after fixed tuning must establish its band anchor.
+        self.band = None
+        self.after_continuous = True
+
     def read_calibration(self, actual, required):
         count, _, timed_out = self.control.calibration_status()
         change = (count - self.calibration_count) % 256

@@ -112,7 +112,7 @@ continue omitting the two new fields.
 
 | Method | Route | Contract |
 | --- | --- | --- |
-| GET | `/api/sweep` | JSON current acquisition metadata, requested settings, overview trace and `navigation_revision`. |
+| GET | `/api/sweep` | JSON current acquisition metadata, requested settings, overview trace and `navigation_revision`. `fixed_tuning_spans_hz` lists the maximum visible spans for each fixed-tuning rate in ascending order, or an empty array when unavailable. `master_clock_hz` and `rate_hz` report the clock and sample rate used by the published frame. A clock change starts after 250 ms without a focus change. |
 | GET | `/api/sweep?survey=1` | Compatibility alias for `/api/sweep`. `survey_number` equals the current frame number because the survey and channel share the capture. |
 | GET | `/api/gain-stages` | Unified gain-stage rows, or an empty array with stock tables. |
 | GET | `/api/detail/{number}` | Little-endian float32 detail; optional `?peaks=1&image=1` appends available traces. |

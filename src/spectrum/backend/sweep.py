@@ -8,16 +8,16 @@ import numpy as np
 from .demodulation import DemoStereo, demo_iq
 from .fpga_sweep import BandSweep
 from .listening import ChannelTap, IQCapture, Listening
-from .receiver import MAX_RATE, Demo, Receiver, spectrum_power
+from .receiver import Demo, Receiver, spectrum_power
 from .sweep_plan import (
     BINS_PER_OVERVIEW, DETAIL_WIDTH, FFT_SIZE, HIGH, LOW,
-    captures, continuous_plan, offset_hop_plan, scan_range,
+    captures, continuous_plan, fixed_tuning_spans, focus_clock, offset_hop_plan, scan_range,
 )
 
-NARROW_RATE = MAX_RATE * 1e6 / 4
 DEMO_CAPTURE_RATE = 2.4e6
 PEAK_BUCKET_SECONDS = 0.2
 CONTINUOUS_UPDATE_SECONDS = 0.04
+CLOCK_SETTLE_SECONDS = 0.25
 
 
 def minimum_trace(first, second):
@@ -48,7 +48,7 @@ class Sweep:
     def __init__(self, args):
         self.args = args
         self.listening = Listening()
-        self.focus = None
+        self._focus_state = (None, 0.0)
         self.navigation_lock = threading.Lock()
         self.navigation_revision = 0
         self.bookmark_channel = None
@@ -69,8 +69,21 @@ class Sweep:
         self.recent_peaks = RecentPeaks()
         self.snapshot = dict(demo=args.demo, fpga=bool(args.fpga_band_sweep), trace=[], number=0, progress=0, error=None,
                              low=LOW, high=HIGH, seconds=None, detail=b"", peak_detail=b"", image_detail=b"",
-                             rx_overload=None)
+                             rx_overload=None, fixed_tuning_spans_hz=())
         threading.Thread(target=self.run, daemon=True).start()
+
+    @property
+    def focus(self):
+        return self._focus_state[0]
+
+    @focus.setter
+    def focus(self, value):
+        if value != self.focus:
+            self._focus_state = (value, time.monotonic())
+
+    def clock_is_settling(self, radio, focus, changed_at):
+        return (time.monotonic() < changed_at + CLOCK_SETTLE_SECONDS
+                and focus_clock(focus, radio.rate, radio.base_clock) != radio.master_clock)
 
     def run(self):
         receiver = None
@@ -90,6 +103,8 @@ class Sweep:
                         self.capture_rate = receiver.rate
                         self.capture_bandwidth = receiver.bandwidth
                         self.master_clock = receiver.master_clock
+                        self.snapshot = dict(self.snapshot, fixed_tuning_spans_hz=fixed_tuning_spans(
+                            receiver.rate, receiver.bandwidth, receiver.master_clock))
                     centers, offsets, usable = captures(receiver.rate, receiver.bandwidth, paired)
                     self.image_reject_available = (
                         not self.args.demo and paired and receiver.rate == receiver.bandwidth == 56e6
@@ -131,10 +146,24 @@ class Sweep:
                         self.recent_peaks = RecentPeaks()
                         self.shifted_peaks.clear()
                     self.capture_averages = averages
-                focus = self.focus
+                focus, changed_at = self._focus_state
                 if focus is None and self.recent_peaks.region is not None:
                     self.recent_peaks = RecentPeaks()
-                plan = None if self.args.demo else continuous_plan(focus, receiver.rate, receiver.bandwidth)
+                plan = None
+                if not self.args.demo:
+                    plan = continuous_plan(focus, rf.rate, rf.bandwidth, rf.base_clock)
+                    clock = plan.master_clock if plan else rf.base_clock
+                    if clock != rf.master_clock:
+                        delay = changed_at + CLOCK_SETTLE_SECONDS - time.monotonic()
+                        if delay > 0:
+                            time.sleep(delay)
+                            continue
+                        with self.navigation_lock:
+                            if self._focus_state != (focus, changed_at):
+                                continue
+                        receiver.change_clock(clock, plan.rate if plan else rf.rate)
+                        self.capture_bandwidth = rf.stream_bandwidth
+                        self.master_clock = rf.master_clock
                 demo_continuous = self.args.demo and focus and focus[1] - focus[0] <= 2e6
                 image_region = ((focus, self.capture_antenna, self.capture_gain, averages)
                                 if plan is None and self.image_reject_available
@@ -247,40 +276,33 @@ class Sweep:
                     next_update = now + CONTINUOUS_UPDATE_SECONDS
 
     def continuous(self, receiver, focus, plan, gain, averages, antenna):
-        center, low, high, first, size = plan
         radio = receiver.receiver if isinstance(receiver, BandSweep) else receiver
-        full_window = first is None
-        span = focus[1] - focus[0]
-        fft_size = 65536 if span <= 500e3 else 32768 if span <= 2e6 else FFT_SIZE
-        stream_rate = radio.rate
-        if fft_size != FFT_SIZE and radio.master_clock == MAX_RATE * 1e6:
-            stream_rate = NARROW_RATE
-            # Keep the narrow view off DC and within the decimator's passband.
-            midpoint = (focus[0] + focus[1]) / 2
-            offset = stream_rate / 4
-            center = midpoint - offset if midpoint - offset >= LOW else midpoint + offset
+        stream_rate, fft_size = plan.rate, plan.fft_size
         radio.set_stream_rate(stream_rate)
         if isinstance(receiver, BandSweep):
-            actual = receiver.tune_continuous(center)
+            actual = receiver.tune_continuous(plan.center)
         else:
-            actual = radio.tune(center)
+            actual = radio.tune(plan.center)
         native_slice = None
-        if fft_size != FFT_SIZE:
+        if plan.full_window:
+            # Each sample in fftshift order lies at the center of a display bin.
+            low = actual - stream_rate / 2 - stream_rate / (2 * fft_size)
+            high = low + stream_rate
+            first, size, group = None, fft_size, 4
+        elif plan.grid is None:
             # Keep each native FFT bin instead of combining it on the sweep grid.
             width = stream_rate / fft_size
             edge = actual - stream_rate / 2 - width / 2
-            start = max(0, int(np.floor((focus[0] - edge) / width)))
-            stop = min(fft_size, int(np.ceil((focus[1] - edge) / width)))
+            # Align the slice to complete groups for the wider JSON overviews.
+            group = 4 if focus[1] - focus[0] > 2e6 else 1
+            start = max(0, group * int(np.floor((focus[0] - edge) / (group * width))))
+            stop = min(fft_size, group * int(np.ceil((focus[1] - edge) / (group * width))))
             native_slice = slice(start, stop)
             low, high = edge + start * width, edge + stop * width
-            first, size, group = None, stop - start, 1
-        elif full_window:
-            # Each sample in fftshift order lies at the center of a display bin.
-            low = actual - radio.rate / 2 - radio.rate / (2 * FFT_SIZE)
-            high = low + radio.rate
-            group = 4
+            first, size = None, stop - start
         else:
-            offsets = np.fft.fftshift(np.fft.fftfreq(FFT_SIZE, 1 / radio.rate))
+            low, high, first, size = plan.grid
+            offsets = np.fft.fftshift(np.fft.fftfreq(fft_size, 1 / stream_rate))
             frequency = actual + offsets
             mask = (frequency >= low) & (frequency < high)
             indices = np.minimum(((frequency[mask] - low) / DETAIL_WIDTH).astype(int), size - 1)
@@ -293,13 +315,16 @@ class Sweep:
         gaps = 0
         self.recent_peaks = RecentPeaks()
         radio.set_fft_size(fft_size, averages)
-        half = min(stream_rate, radio.bandwidth) / 2
+        half = min(stream_rate, radio.stream_bandwidth) / 2
         capture = IQCapture(actual, stream_rate, (max(LOW, actual - half), min(HIGH, actual + half)), focus, antenna)
         with ChannelTap(self.listening, capture) as tap:
             radio.start_continuous()
             try:
-                while (self.focus == focus and self.requested_antenna == antenna
-                       and self.requested_gain == gain and self.requested_averages == averages):
+                while (self.requested_antenna == antenna and self.requested_gain == gain
+                       and self.requested_averages == averages):
+                    requested_focus, changed_at = self._focus_state
+                    if requested_focus != focus and not self.clock_is_settling(radio, requested_focus, changed_at):
+                        break
                     if not radio.receive(actual, continuous=True, tap=tap):
                         gaps += 1
                         tap.gap()
@@ -307,7 +332,7 @@ class Sweep:
                     power = radio.spectrum()
                     if native_slice is not None:
                         bins[:] = 10 * np.log10(np.maximum(1e-16, power[native_slice]))
-                    elif full_window:
+                    elif plan.full_window:
                         bins[:] = 10 * np.log10(np.maximum(1e-16, power))
                     else:
                         bins.fill(-np.inf)
@@ -318,7 +343,7 @@ class Sweep:
                     if now >= next_update:
                         self.publish(bins, peaks, low, high, first, group, seconds=CONTINUOUS_UPDATE_SECONDS,
                                      hops=1, continuous=True, windows=windows, gaps=gaps, focus=focus,
-                                     fft_size=fft_size, full_window=full_window, stream_rate=stream_rate,
+                                     fft_size=fft_size, full_window=plan.full_window, stream_rate=stream_rate,
                                      rx_overload=radio.overload.flags if radio.overload is not None else None)
                         self.cache_detail()
                         next_update = now + CONTINUOUS_UPDATE_SECONDS

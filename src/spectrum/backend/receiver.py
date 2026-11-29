@@ -41,9 +41,9 @@ class Receiver:
         self.radio.set_rx_rate(args.rate * 1e6, self.channel)
         self.rate = self.radio.get_rx_rate(self.channel)
         self.stream_rate = self.rate
-        self.master_clock = self.radio.get_master_clock_rate()
+        self.base_clock = self.master_clock = self.radio.get_master_clock_rate()
         self.radio.set_rx_bandwidth(min(self.rate, MAX_RATE * 1e6), self.channel)
-        self.bandwidth = self.radio.get_rx_bandwidth(self.channel)
+        self.bandwidth = self.stream_bandwidth = self.radio.get_rx_bandwidth(self.channel)
         self.set_antenna_port(self.channel, port)
         self.set_gain(args.gain)
         self.stream = self.open_stream(self.channel)
@@ -71,8 +71,8 @@ class Receiver:
             # single-channel clock rate. The sweep has already stopped RX.
             self.stream = None
             self.radio.set_rx_rate(self.stream_rate, channel)
-            if self.radio.get_rx_bandwidth(channel) != self.bandwidth:
-                self.radio.set_rx_bandwidth(self.bandwidth, channel)
+            if self.radio.get_rx_bandwidth(channel) != self.stream_bandwidth:
+                self.radio.set_rx_bandwidth(self.stream_bandwidth, channel)
             self.set_antenna_port(channel, port)
             self.radio.set_rx_gain(gain, channel)
             self.stream = self.open_stream(channel)
@@ -107,8 +107,23 @@ class Receiver:
 
     def check_stream_settings(self, rate, channel):
         if (self.radio.get_rx_rate(channel) != rate or self.radio.get_master_clock_rate() != self.master_clock
-                or self.radio.get_rx_bandwidth(channel) != self.bandwidth):
+                or self.radio.get_rx_bandwidth(channel) != self.stream_bandwidth):
             raise RuntimeError(f"Could not set {rate / 1e6:g} MS/s at the current master clock and analog bandwidth")
+
+    def change_clock(self, clock, rate):
+        gain = self.get_gain()
+        # The acquisition thread has stopped RX. UHD reconfigures the clock
+        # chain with the old streamer released.
+        self.stream = None
+        self.radio.set_master_clock_rate(clock)
+        self.radio.set_rx_rate(rate, self.channel)
+        self.master_clock = clock
+        self.stream_bandwidth = min(clock, self.bandwidth)
+        self.radio.set_rx_bandwidth(self.stream_bandwidth, self.channel)
+        self.stream = self.open_stream(self.channel)
+        self.check_stream_settings(rate, self.channel)
+        self.stream_rate = rate
+        self.set_gain(gain)
 
     def set_stream_rate(self, rate):
         if self.stream_rate == rate:
