@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .band_monitor import AIRBAND_PRESET, AIRBAND_RANGE
 from .bookmarks import BookmarkAPI
-from .listening import CaptureUnavailable, bookmark_tune, validate_tune
+from .listening import CaptureUnavailable, PagingUnavailable, bookmark_tune, validate_tune
 from .receiver import MAX_AVERAGES
 from .sweep_plan import HIGH, LOW
 
@@ -34,6 +34,8 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
             self.reply_json(200, self.receiver_state.listening.snapshot())
         elif self.path == "/api/listen/acars":
             self.reply_json(200, self.receiver_state.listening.acars_log())
+        elif self.path == "/api/listen/paging":
+            self.reply_json(200, self.receiver_state.listening.paging_log())
         elif self.path in ("/api/listen/audio", "/api/listen/iq"):
             self.stream_channel(iq=self.path.endswith("/iq"))
         elif path == "/api/band-monitor":
@@ -173,6 +175,8 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
                 state = sweep.listening.configure(request, sweep.acquisition_target()[0])
             except CaptureUnavailable as error:
                 return self.reply_json(409, {"error": str(error)})
+            except PagingUnavailable as error:
+                return self.reply_json(503, {"error": str(error)})
             state["survey_focus"] = sweep.focus
         return self.reply_json(200, state)
 

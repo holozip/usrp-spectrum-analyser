@@ -48,9 +48,9 @@ class RecentPeaks:
 
 
 class Sweep:
-    def __init__(self, args, transcriber=None):
+    def __init__(self, args, transcriber=None, paging_binary=None):
         self.args = args
-        self.listening = Listening()
+        self.listening = Listening(paging_binary)
         self.band_monitor = BandMonitor(
             args.demo or getattr(args, "rate", FIXED_TUNING_RATE / 1e6) * 1e6 == FIXED_TUNING_RATE, transcriber,
         )

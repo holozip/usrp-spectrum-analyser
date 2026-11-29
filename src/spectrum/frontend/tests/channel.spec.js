@@ -16,6 +16,52 @@ async function dominantTone(page, channel = 0) {
   }, channel);
 }
 
+test('pager mode shows POCSAG and FLEX messages and keeps them visible after stopping', async ({page, request}) => {
+  const initial = await (await request.get('/api/listen')).json();
+  test.skip(!initial.paging_available, 'Run make paging-setup to enable pager mode in the demo receiver');
+  await stopReceiver(request);
+  const focus = [153300000, 153400000];
+  expect((await request.post('/api/focus', {data: focus})).ok()).toBe(true);
+  await expect.poll(async () => (await (await request.get('/api/listen')).json()).capture?.focus).toEqual(focus);
+
+  const messages = [];
+  await page.route('**/api/listen/paging', route => messages.length ? route.fulfill({json: {messages}}) : route.continue());
+  await page.route('**/api/sweep', async route => {
+    const response = await route.fetch();
+    const metadata = await response.json();
+    metadata.listen.paging_revision = messages.length;
+    await route.fulfill({response, json: metadata});
+  });
+
+  try {
+    await page.goto('/');
+    await page.getByRole('button', {name: 'Channel', exact: true}).click();
+    const panel = page.getByRole('complementary', {name: 'Channel controls'});
+    await panel.getByLabel('Demodulator').selectOption('pager');
+    await expect(panel.getByLabel('Filter (kHz)')).toHaveValue('20');
+    await panel.getByRole('button', {name: 'Start pager decoding'}).click();
+    await expect(panel.getByRole('status')).toHaveText('Decoding POCSAG / FLEX');
+    await expect(panel.getByText('Waiting for pager messages…')).toBeVisible();
+    expect((await request.get('/api/listen/audio')).status()).toBe(409);
+
+    const reception = {received_at: '2026-11-29T10:00:00.000Z', frequency_hz: 153350000};
+    messages.unshift({...reception, id: 1, protocol: 'POCSAG', baud: 1200, address: 12344,
+      function: 3, kind: 'alpha', text: '<b>POCSAG test</b>'});
+    const log = panel.getByRole('list', {name: 'Received pager messages'});
+    await expect(log.getByText('<b>POCSAG test</b>', {exact: true})).toBeVisible();
+    await expect(log.getByText('Capcode 12344')).toBeVisible();
+    messages.unshift({...reception, id: 2, protocol: 'FLEX', baud: 1600, address: 23456, kind: 'tone_only', text: ''});
+    await expect(log.getByRole('listitem').first()).toContainText('FLEX 1600');
+    await expect(log.getByText('Tone only')).toBeVisible();
+
+    await panel.getByRole('button', {name: 'Stop pager decoding'}).click();
+    await expect(panel.getByRole('button', {name: 'Start pager decoding'})).toBeVisible();
+    await expect(log.getByRole('listitem')).toHaveCount(2);
+  } finally {
+    await stopReceiver(request);
+  }
+});
+
 test('ACARS shows new messages and keeps the log visible after stopping', async ({page, request}) => {
   await stopReceiver(request);
   const focus = [131775000, 131875000];
@@ -201,7 +247,7 @@ test('channel selection and demodulation reuse the running IQ capture', async ({
     const spectrum = page.locator('#plot');
     const surveyLabel = await spectrum.getAttribute('aria-label');
     await expect(panel.getByLabel('Frequency (MHz)')).toHaveValue('98.4');
-    await expect(panel.getByLabel('Demodulator').locator('option')).toHaveCount(8);
+    await expect(panel.getByLabel('Demodulator').locator('option')).toHaveCount(9);
     const plot = await spectrum.boundingBox();
     expect((await panel.boundingBox()).x).toBeGreaterThanOrEqual(plot.x + plot.width);
     await page.mouse.click(plot.x + 58 + (plot.width - 78) * 0.25, plot.y + plot.height / 2);

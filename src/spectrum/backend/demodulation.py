@@ -4,6 +4,7 @@ import math
 
 import numpy as np
 
+from .paging import PAGING_RATE
 from .rds import OFFSET_C_PRIME, OFFSETS, RDS_RATE, SAMPLES_PER_BIT, RdsDecoder, checkword
 
 try:
@@ -21,6 +22,7 @@ CHANNEL_MODES = {
     "lsb": {"default": 2_700, "min": 500, "max": 4_000},
     "am": {"default": 10_000, "min": 3_000, "max": 20_000},
     "acars": {"default": 10_000, "min": 8_000, "max": 20_000},
+    "pager": {"default": 20_000, "min": 10_000, "max": 25_000},
     "iq": {"default": 25_000, "min": 1_000, "max": 40_000},
     "nfm": {"default": 12_500, "min": 8_000, "max": 30_000},
     "wfm": {"default": 200_000, "min": 140_000, "max": 240_000},
@@ -204,7 +206,8 @@ class ChannelDemodulator:
         self.channel = Resampler(taps, 1, channel_down, np.complex64)
         self.sideband_rotation = 2 * np.pi * sideband_offset / channel_rate
         self.sideband_phase = 0.0
-        self.scale = channel_rate / (2 * np.pi * (75_000 if wide else 5_000))
+        deviation = 75_000 if wide else 7_500 if mode == "pager" else 5_000
+        self.scale = channel_rate / (2 * np.pi * deviation)
         self.previous = np.zeros(1, dtype=np.complex64)
         noise_filter = self.sideband_filter or self.channel
         noise_filter_rate = channel_rate if sideband_offset else intermediate
@@ -221,10 +224,14 @@ class ChannelDemodulator:
         self.broadcast = BroadcastFM(channel_rate, deemphasis, mode == "wfm_stereo", rds_station) if wide else None
         if wide:
             return
-        ratio = Fraction(AUDIO_RATE / channel_rate).limit_denominator(8192)
-        cutoff = {"am": 9_000, "iq": min(20_500, bandwidth / 2 + 1_000)}.get(mode, 4_000)
-        self.output = Resampler(lowpass(channel_rate * ratio.numerator, cutoff, 2_000),
+        output_rate = PAGING_RATE if mode == "pager" else AUDIO_RATE
+        ratio = Fraction(output_rate / channel_rate).limit_denominator(8192)
+        cutoff = {"am": 9_000, "iq": min(20_500, bandwidth / 2 + 1_000), "pager": 8_500}.get(mode, 4_000)
+        transition = 4_000 if mode == "pager" else 2_000
+        self.output = Resampler(lowpass(channel_rate * ratio.numerator, cutoff, transition),
                                 ratio.numerator, ratio.denominator, np.complex64 if mode == "iq" else np.float32)
+        if mode == "pager":
+            return
         highpass_hz = 180 if mode in ("nfm", "usb", "lsb") else 35
         self.highpass = signal.butter(1, highpass_hz, fs=AUDIO_RATE, btype="highpass")
         self.highpass_state = np.zeros(1)
@@ -280,12 +287,15 @@ class ChannelDemodulator:
         self.measure_snr(mixed, total_power)
         if self.mode == "iq":
             return self.output.process(channel), power
-        if self.mode == "nfm" or self.broadcast:
+        if self.mode in ("nfm", "pager") or self.broadcast:
             previous = np.concatenate((self.previous, channel[:-1]))
             self.previous = channel[-1:].copy()
             baseband = np.angle(channel * previous.conj()) * np.float32(self.scale)
             if self.broadcast:
                 return self.broadcast.process(baseband), power
+            if self.mode == "pager":
+                # Keep DC and the relative FSK levels for the paging decoder.
+                return self.output.process(baseband), power
         elif self.mode == "am":
             baseband = np.abs(channel)
         else:

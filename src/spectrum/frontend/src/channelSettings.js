@@ -8,11 +8,12 @@ export const MODES = {
   wfm_stereo: {label: 'WFM Stereo · Broadcast FM', width: 220000, min: 160000, max: 300000},
   am: {label: 'AM · Amplitude modulation', width: 10000, min: 3000, max: 20000},
   acars: {label: 'ACARS · Aircraft data link', width: 10000, min: 8000, max: 20000},
+  pager: {label: 'Pager · POCSAG / FLEX', width: 20000, min: 10000, max: 25000},
   iq: {label: 'IQ · Complex samples', width: 25000, min: 1000, max: 40000},
 };
 
 export function isAudioMode(mode) {
-  return Boolean(mode && mode !== 'iq' && mode !== 'acars');
+  return Boolean(mode && !['iq', 'acars', 'pager'].includes(mode));
 }
 
 export function defaultChannelSetting(frequency, mode, bandwidth) {
@@ -30,6 +31,7 @@ export function bookmarkChannelSetting(bookmark) {
   const mode = ['nfm', 'fm-n', 'narrow fm'].includes(label) ? 'nfm'
     : ['wfm', 'fm-w', 'wide fm', 'broadcast fm', 'broadcast fm mono'].includes(label) ? 'wfm'
       : ['fm stereo', 'wfm stereo', 'broadcast fm stereo', 'wfm_st'].includes(label) ? 'wfm_stereo'
+      : ['pocsag', 'flex', 'pocsag / flex'].includes(label) ? 'pager'
       : Object.hasOwn(MODES, label) ? label : undefined;
   return defaultChannelSetting(bookmark.frequency_hz, mode, bookmark.bandwidth_hz);
 }

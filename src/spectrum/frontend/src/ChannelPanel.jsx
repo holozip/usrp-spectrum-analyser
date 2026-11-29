@@ -1,6 +1,7 @@
 import {lazy, Suspense} from 'react';
 import {BroadcastDetails} from './BroadcastDetails.jsx';
 import {fitsCapture, isAudioMode, MODES, settingsFromDraft, validSettings} from './channelSettings.js';
+import {PagingLog} from './PagingLog.jsx';
 import {SidebarPanel} from './SidebarPanel.jsx';
 
 const AcarsLog = lazy(() => import('./AcarsLog.jsx'));
@@ -34,7 +35,8 @@ function ChannelForm({draft, edit, pending, active, canStart, tune}) {
       <option value="50">50 µs</option><option value="75">75 µs</option>
     </select></label>}
     {!active && <button type="submit" disabled={pending || !canStart}>
-      {mode === 'acars' ? 'Start ACARS decoding' : mode === 'iq' ? 'Start IQ stream' : 'Listen'}
+      {mode === 'acars' ? 'Start ACARS decoding' : mode === 'pager' ? 'Start pager decoding'
+        : mode === 'iq' ? 'Start IQ stream' : 'Listen'}
     </button>}
   </form>;
 }
@@ -44,6 +46,8 @@ export function ChannelPanel({receiver, stop, close}) {
   const ready = validSettings(selection) && fitsCapture(selection, capture);
   const iq = active && state.settings.mode === 'iq';
   const acars = active && state.settings.mode === 'acars';
+  const pager = active && state.settings.mode === 'pager';
+  const pagingUnavailable = draft.mode === 'pager' && !state?.paging_available;
   const stereo = active && state.settings.mode === 'wfm_stereo';
   const broadcast = stereo || (active && state.settings.mode === 'wfm');
   const tuning = active && (pending || state.applied_revision !== state.revision);
@@ -51,11 +55,14 @@ export function ChannelPanel({receiver, stop, close}) {
   const snr = tuning ? null : state?.snr_db;
   const status = active && (!fitsCapture(state.settings, capture) ? 'Waiting for the selected channel in the IQ capture'
     : state.error ? 'Demodulation paused' : tuning ? 'Starting…' : iq ? 'Streaming IQ' : acars ? 'Decoding ACARS'
+      : pager ? 'Decoding POCSAG / FLEX'
       : state.squelched ? 'Squelched' : audio || 'Audio paused');
   return <SidebarPanel id="channel-panel" label="Channel controls" title="Channel"
     closeLabel="Close channel controls" close={close}>
     <p>Click the spectrum or waterfall to select a channel.</p>
-    <ChannelForm draft={draft} edit={edit} pending={pending} active={active} canStart={ready} tune={configure} />
+    <ChannelForm draft={draft} edit={edit} pending={pending} active={active}
+      canStart={ready && !pagingUnavailable} tune={configure} />
+    {pagingUnavailable && <p>Run <code>make paging-setup</code> and restart the receiver to enable POCSAG and FLEX.</p>}
     {!capture ? <p>{state?.capture ? 'Waiting for the updated spectrum capture.' : 'Zoom in until the dashboard shows Continuous capture.'}</p>
       : !ready && <p>The entire channel must fit in the current IQ capture.</p>}
     {active && <div className="channel-output">
@@ -70,7 +77,7 @@ export function ChannelPanel({receiver, stop, close}) {
       </div>
       {broadcast && <BroadcastDetails stereo={stereo} broadcast={state.broadcast} />}
       {iq ? <label>IQ stream URL<input readOnly value={new URL('/api/listen/iq', window.location.href).href}
-        onFocus={event => event.target.select()} /><span>48 kS/s · complex float32</span></label> : !acars && <>
+        onFocus={event => event.target.select()} /><span>48 kS/s · complex float32</span></label> : !acars && !pager && <>
         <label>Volume<input type="range" min="0" max="1" step="0.01" value={volume}
           onChange={event => changeVolume(event.target.valueAsNumber)} /></label>
         {audio && audio !== 'Could not start browser audio'
@@ -78,12 +85,14 @@ export function ChannelPanel({receiver, stop, close}) {
           : <button type="button" disabled={pending} onClick={play}>Play audio</button>}
       </>}
       <button type="button" disabled={pending} onClick={stop}>
-        {acars ? 'Stop ACARS decoding' : iq ? 'Stop IQ stream' : 'Stop listening'}
+        {acars ? 'Stop ACARS decoding' : pager ? 'Stop pager decoding' : iq ? 'Stop IQ stream' : 'Stop listening'}
       </button>
     </div>}
     {(acars || (!active && draft.mode === 'acars')) && <Suspense fallback={<p>Loading ACARS messages…</p>}>
       <AcarsLog revision={state?.acars_revision} decoding={acars} />
     </Suspense>}
+    {state?.paging_available && (pager || (!active && draft.mode === 'pager')) &&
+      <PagingLog revision={state.paging_revision} decoding={pager && !state.error} />}
     {(error || state?.error) && <p className="input-error" role="alert">{error || state.error}</p>}
   </SidebarPanel>;
 }

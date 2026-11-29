@@ -5,6 +5,11 @@ CUDA_ARCHITECTURES ?= native
 
 .PHONY: firmware-build firmware-diagnose firmware-install firmware-install-retune
 .PHONY: transcription-setup transcription-setup-atco2 transcription-setup-cuda
+.PHONY: paging-setup
+
+PAGING_RELEASE := 1.6.1
+PAGING_ARCHIVE := build/paging/multimon-ng-$(PAGING_RELEASE).tar.gz
+PAGING_SHA256 := aa8193e70037a9c9a5f6b3ff3b23c84a8809cd55580fa73a21395ad512cbeb63
 
 firmware-build:
 	./scripts/build-firmware.sh build
@@ -18,6 +23,23 @@ firmware-install:
 firmware-install-retune:
 	cd resources/firmware && sha256sum --check SHA256SUMS
 	install -D -m 0644 -- resources/firmware/usrp_b210_retune.bin "$(DESTDIR)$(PREFIX)/share/uhd/images/usrp_b210_retune.bin"
+
+paging-setup: $(PAGING_ARCHIVE)
+	printf '%s  %s\n' "$(PAGING_SHA256)" "$(PAGING_ARCHIVE)" | sha256sum --check
+	mkdir -p build/paging/src
+	tar -xzf "$(PAGING_ARCHIVE)" --strip-components=1 -C build/paging/src
+	cmake -S build/paging/src -B build/paging/compile -DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_INSTALL_PREFIX="$(CURDIR)/build/paging" \
+		-DX11_SUPPORT=OFF -DPULSE_AUDIO_SUPPORT=OFF
+	cmake --build build/paging/compile --parallel
+	cmake --install build/paging/compile
+
+$(PAGING_ARCHIVE):
+	mkdir -p "$(@D)"
+	curl --fail --location --silent --show-error --output "$@.tmp" \
+		https://api.github.com/repos/EliasOenal/multimon-ng/tarball/$(PAGING_RELEASE)
+	printf '%s  %s\n' "$(PAGING_SHA256)" "$@.tmp" | sha256sum --check
+	mv "$@.tmp" "$@"
 
 # Install the optional local English recognizer used by Band Monitor.
 transcription-setup:

@@ -18,6 +18,10 @@ export function fetchAcarsLog(signal) {
   return fetchJson('/api/listen/acars', {signal});
 }
 
+export function fetchPagingLog(signal) {
+  return fetchJson('/api/listen/paging', {signal});
+}
+
 export function fetchBandTimeline(signal) {
   return fetchJson('/api/band-monitor', {signal});
 }

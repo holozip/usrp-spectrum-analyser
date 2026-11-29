@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .bookmarks import BookmarkStore, default_bookmark_path
 from .dashboard_http import DashboardHandler
+from .paging import find_multimon
 from .receiver import DEFAULT_AVERAGES, MAX_AVERAGES, MAX_RATE, RX_ANTENNAS, RX_PORTS
 from .sweep import Sweep
 from .transcription import WhisperTranscriber
@@ -76,7 +77,8 @@ def main():
         parser.error(f"cannot open bookmark storage: {error}")
     try:
         with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
-            sweep = Sweep(args, WhisperTranscriber.discover(REPO_ROOT / "build/transcription"))
+            sweep = Sweep(args, WhisperTranscriber.discover(REPO_ROOT / "build/transcription"),
+                          paging_binary=find_multimon(REPO_ROOT / "build/paging/bin/multimon-ng"))
             Handler.bookmark_store = bookmarks
             Handler.receiver_state = sweep
             print(f"Spectrum dashboard: http://127.0.0.1:{server.server_port}", flush=True)

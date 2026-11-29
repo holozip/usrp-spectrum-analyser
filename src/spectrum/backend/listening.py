@@ -10,10 +10,12 @@ import numpy as np
 
 from .acars import AcarsDecoder
 from .demodulation import AUDIO_RATE, BROADCAST_FM_MODES, CHANNEL_MODES, ChannelDemodulator, signal
+from .paging import PAGING_SETUP, PagingDecoder
 from .rds import RdsStation
 
 
 ACARS_LOG_LIMIT = 100
+PAGING_LOG_LIMIT = 100
 
 
 @dataclass(frozen=True)
@@ -26,7 +28,7 @@ class Tune:
 
     @property
     def audio_channels(self):
-        return 0 if self.mode in ("iq", "acars") else 2 if self.mode == "wfm_stereo" else 1
+        return 0 if self.mode in ("iq", "acars", "pager") else 2 if self.mode == "wfm_stereo" else 1
 
     @property
     def sample_size(self):
@@ -58,6 +60,10 @@ class CaptureUnavailable(ValueError):
     pass
 
 
+class PagingUnavailable(ValueError):
+    pass
+
+
 def bookmark_tune(bookmark):
     label = bookmark["modulation"].strip().lower()
     frequency = round(bookmark["frequency_hz"])
@@ -67,6 +73,8 @@ def bookmark_tune(bookmark):
         label = "wfm"
     elif label in ("fm stereo", "wfm stereo", "broadcast fm stereo", "wfm_st"):
         label = "wfm_stereo"
+    elif label in ("pocsag", "flex", "pocsag / flex"):
+        label = "pager"
     mode = label if label in CHANNEL_MODES else "wfm" if 87.5e6 <= frequency <= 108e6 else "nfm"
     preset = CHANNEL_MODES[mode]
     width = round(bookmark["bandwidth_hz"] or 0)
@@ -82,7 +90,7 @@ def validate_tune(value, low, high):
         raise ValueError("Expected a channel frequency and mode, with optional filter, squelch and de-emphasis")
     mode = value["mode"]
     if not isinstance(mode, str) or mode not in CHANNEL_MODES:
-        raise ValueError("Choose USB, LSB, NFM, WFM, WFM Stereo, AM, ACARS or IQ")
+        raise ValueError("Choose USB, LSB, NFM, WFM, WFM Stereo, AM, ACARS, Pager or IQ")
     preset = CHANNEL_MODES[mode]
     width = value.get("filter_hz", preset["default"])
     if type(width) is not int or not preset["min"] <= width <= preset["max"]:
@@ -103,7 +111,7 @@ def validate_tune(value, low, high):
 
 
 class Listening:
-    def __init__(self):
+    def __init__(self, paging_binary=None):
         self.condition = threading.Condition()
         self.request = None
         self.capture = None
@@ -120,6 +128,9 @@ class Listening:
         self.rds_station = None
         self.acars_messages = deque(maxlen=ACARS_LOG_LIMIT)
         self.acars_revision = 0
+        self.paging_binary = paging_binary
+        self.paging_messages = deque(maxlen=PAGING_LOG_LIMIT)
+        self.paging_revision = 0
         self.error = None
 
     def snapshot(self):
@@ -132,15 +143,22 @@ class Listening:
                     "squelched": self.squelched, "audio_rate_hz": AUDIO_RATE,
                     "audio_channels": self.request.audio_channels if self.request else 0,
                     "audio_epoch": self.epoch, "broadcast": self.broadcast, "acars_revision": self.acars_revision,
+                    "paging_available": self.paging_binary is not None, "paging_revision": self.paging_revision,
                     "error": self.error}
 
     def acars_log(self):
         with self.condition:
             return {"messages": list(reversed(self.acars_messages))}
 
+    def paging_log(self):
+        with self.condition:
+            return {"messages": list(reversed(self.paging_messages))}
+
     def configure(self, request, focus):
         with self.condition:
             if request is not None:
+                if request.mode == "pager" and self.paging_binary is None:
+                    raise PagingUnavailable(PAGING_SETUP)
                 if self.capture is None or self.capture.focus != focus:
                     raise CaptureUnavailable("Zoom the spectrum to a continuous capture before listening.")
                 if not self.capture.contains(request):
@@ -151,7 +169,8 @@ class Listening:
     def recall(self, preset, low, high):
         with self.condition:
             start, stop = preset.edges
-            if self.request is not None and low <= start and stop <= high:
+            supported = preset.mode != "pager" or self.paging_binary is not None
+            if self.request is not None and supported and low <= start and stop <= high:
                 # The bookmark has already requested its survey focus. The tap
                 # will wait for samples that cover the newly selected channel.
                 self._set_request(replace(preset, squelch_dbfs=self.request.squelch_dbfs,
@@ -234,6 +253,18 @@ class Listening:
                         })
                 else:
                     self.append(pcm)
+
+    def publish_pages(self, revision, epoch, messages):
+        if not messages:
+            return
+        with self.condition:
+            if revision == self.revision and epoch == self.epoch and self.request and self.request.mode == "pager":
+                for message in messages:
+                    self.paging_revision += 1
+                    self.paging_messages.append({
+                        **message, "id": self.paging_revision, "frequency_hz": self.request.frequency_hz,
+                        "received_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                    })
 
     def mark_gap(self, revision, epoch):
         with self.condition:
@@ -336,37 +367,61 @@ class ChannelTap:
         version = None
         dsp = None
         acars = None
-        while not self.stopping.is_set():
-            try:
-                serial, block_version, samples = self.queue.get(timeout=0.04)
-            except Empty:
-                continue
-            request, capture, revision, epoch = self.listening.read_settings(for_audio=True)
-            if request is None or capture is not self.capture or block_version != (revision, epoch):
-                continue
-            missed = version == block_version and serial != previous + 1
-            try:
-                if missed:
-                    self.listening.mark_gap(revision, epoch)
-                if missed or version != block_version:
-                    dsp = ChannelDemodulator(capture.rate_hz, request.frequency_hz - capture.center_hz,
-                                             request.mode, request.filter_hz, request.deemphasis_us,
-                                             rds_station=self.listening.read_rds_station(revision, epoch))
-                    acars = AcarsDecoder(AUDIO_RATE) if request.mode == "acars" else None
-                    version = block_version
-                output, power = dsp.process(samples)
-                messages = acars.process(output) if acars is not None else ()
-            except Exception as error:
-                self.listening.fail(revision, epoch, error)
-                continue
-            previous = serial
-            if acars is not None:
-                self.listening.publish(revision, epoch, b"", power, False, snr=dsp.snr_db, acars=messages)
-            elif request.mode == "iq":
-                self.listening.publish(revision, epoch, output.astype("<c8", copy=False).tobytes(),
-                                       power, False, snr=dsp.snr_db)
-            else:
-                closed = request.squelch_dbfs is not None and power < request.squelch_dbfs
-                pcm = (np.zeros(output.shape, dtype="<i2") if closed
-                       else (np.clip(output, -1, 1) * 32767).astype("<i2"))
-                self.listening.publish(revision, epoch, pcm.tobytes(), power, closed, dsp.snapshot(), snr=dsp.snr_db)
+        pager = None
+        try:
+            while not self.stopping.is_set():
+                try:
+                    block = self.queue.get(timeout=0.04)
+                except Empty:
+                    block = None
+                request, capture, revision, epoch = self.listening.read_settings(for_audio=True)
+                current = (revision, epoch)
+                if pager is not None and (request is None or version != current):
+                    pager.close()
+                    pager = None
+                if request is None or capture is not self.capture:
+                    continue
+                try:
+                    if block is None:
+                        if pager is not None:
+                            self.listening.publish_pages(revision, epoch, pager.read())
+                        continue
+                    serial, block_version, samples = block
+                    if block_version != current:
+                        continue
+                    missed = version == block_version and serial != previous + 1
+                    if missed:
+                        self.listening.mark_gap(revision, epoch)
+                        if pager is not None:
+                            pager.close()
+                            pager = None
+                    if missed or version != block_version:
+                        dsp = ChannelDemodulator(capture.rate_hz, request.frequency_hz - capture.center_hz,
+                                                 request.mode, request.filter_hz, request.deemphasis_us,
+                                                 rds_station=self.listening.read_rds_station(revision, epoch))
+                        acars = AcarsDecoder(AUDIO_RATE) if request.mode == "acars" else None
+                        if request.mode == "pager":
+                            pager = PagingDecoder(self.listening.paging_binary)
+                        version = block_version
+                    output, power = dsp.process(samples)
+                    previous = serial
+                    if pager is not None:
+                        self.listening.publish_pages(revision, epoch, pager.read())
+                        pager.feed(output)
+                        self.listening.publish(revision, epoch, b"", power, False, snr=dsp.snr_db)
+                    elif acars is not None:
+                        self.listening.publish(revision, epoch, b"", power, False, snr=dsp.snr_db,
+                                               acars=acars.process(output))
+                    elif request.mode == "iq":
+                        self.listening.publish(revision, epoch, output.astype("<c8", copy=False).tobytes(),
+                                               power, False, snr=dsp.snr_db)
+                    else:
+                        closed = request.squelch_dbfs is not None and power < request.squelch_dbfs
+                        pcm = (np.zeros(output.shape, dtype="<i2") if closed
+                               else (np.clip(output, -1, 1) * 32767).astype("<i2"))
+                        self.listening.publish(revision, epoch, pcm.tobytes(), power, closed, dsp.snapshot(), snr=dsp.snr_db)
+                except Exception as error:
+                    self.listening.fail(revision, epoch, error)
+        finally:
+            if pager is not None:
+                pager.close()
