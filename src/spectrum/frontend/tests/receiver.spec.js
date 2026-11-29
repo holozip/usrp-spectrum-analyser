@@ -35,7 +35,7 @@ async function mockReceiver(page, overrides = {}) {
       const peaks = Boolean(state.focus);
       const imageLeg = state.imageRequested && !state.continuous ? state.leg : null;
       const imageSet = imageLeg === 'C';
-      const [low, high] = state.focus ?? [70e6, 6e9];
+      const [low, high] = state.captureRange ?? state.focus ?? [70e6, 6e9];
       const power = {A: -70, B: -60, C: -50}[imageLeg] ?? -65;
       const trace = state.ready ? (state.trace ?? Array(32).fill(power)) : [];
       if (state.ready) {
@@ -66,7 +66,8 @@ async function mockReceiver(page, overrides = {}) {
         antenna: state.captureAntenna ?? state.antenna, antenna_error: state.antennaError,
         fft_averages: state.averages, requested_averages: state.averages,
         image_reject_available: true, image_reject_requested: state.imageRequested, image_leg: imageLeg,
-        image_set: imageSet, continuous: state.continuous, rate_hz: 14e6, fft_size: 32768, gaps: 2,
+        image_set: imageSet, continuous: state.continuous, rate_hz: state.rate ?? 14e6, fft_size: 32768, gaps: 2,
+        fixed_tuning_spans_hz: state.fixedSpans, full_window: state.fullWindow,
       }});
     }
     if (path.startsWith('/api/detail/')) {
@@ -253,6 +254,38 @@ test('polling recovers from empty, disconnected and receiver-error states', asyn
   state.ready = true;
   await expect(detail).toContainText('Full sweep');
   await expect(status).toHaveText('B210 FPGA · Sweeping');
+});
+
+test('the capture status distinguishes visible bandwidth from sample rate', async ({page}) => {
+  await mockReceiver(page, {
+    focus: [116.78e6, 137.02e6], captureRange: [98.9e6, 154.9e6],
+    continuous: true, rate: 56e6, fullWindow: true,
+  });
+  await page.goto('/');
+  const detail = page.locator('#detail');
+  await expect(detail).toContainText('20.24 MHz view · 56 MS/s capture');
+  await expect(detail).not.toContainText('filter edges visible');
+});
+
+test('keyboard and wheel zoom use the receiver bandwidth thresholds', async ({page}) => {
+  const {writes} = await mockReceiver(page, {
+    focus: [130e6, 132.7e6], continuous: true, rate: 56e6 / 6,
+    fixedSpans: [1e6, 1.1e6, 1.3e6, 1.6e6, 2e6, 2.6e6, 4e6, 8e6, 56e6],
+  });
+  await page.goto('/');
+  await expect(page.locator('#detail')).toContainText('9.333 MS/s');
+  const plot = page.locator('#plot');
+  const width = ([low, high]) => high - low;
+  await plot.press('+');
+  await expect.poll(() => writes.length).toBe(1);
+  expect(width(writes[0].value)).toBe(2.6e6);
+  await plot.hover();
+  await page.mouse.wheel(0, -120);
+  await expect.poll(() => writes.length).toBe(2);
+  expect(width(writes[1].value)).toBe(2e6);
+  await plot.press('-');
+  await expect.poll(() => writes.length).toBe(3);
+  expect(width(writes[2].value)).toBe(2.6e6);
 });
 
 test('focus requests serialize overlapping gestures and recover after a failed update', async ({page}) => {

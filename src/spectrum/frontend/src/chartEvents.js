@@ -1,9 +1,12 @@
 import {useEffect, useEffectEvent} from 'react';
 import {clamp} from './spectrumData.js';
 
+export function verticalWheelPixels(event) {
+  return event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 120 : 1);
+}
+
 export function wheelZoom(event) {
-  const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 120 : 1);
-  return Math.exp(clamp(delta / 280, -2, 2));
+  return Math.exp(clamp(verticalWheelPixels(event) / 280, -2, 2));
 }
 
 // React delegates wheel events passively. Handled chart gestures need to cancel page scrolling.

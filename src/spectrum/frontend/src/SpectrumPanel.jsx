@@ -61,7 +61,8 @@ export function SpectrumPanel({
   const [peakHold, setPeakHold] = useState(true);
   const [source, setSource] = useState('rejected');
   const passband = channel?.channel;
-  const gestures = useFrequencyGestures({view, shown, previewRange, commitRange, cancelFocusDelay, tuneAt: channel?.tuneAt});
+  const gestures = useFrequencyGestures({view, shown, fixedSpans: latest?.fixed_tuning_spans_hz,
+    previewRange, commitRange, cancelFocusDelay, tuneAt: channel?.tuneAt});
   const waitingForImage = !shown?.imageSet && !frozen && !shown?.continuous && image.enabled;
   const data = useMemo(() => selectSpectrumData(shown, view, source, waitingForImage, peakHold),
     [shown, view, source, waitingForImage, peakHold]);

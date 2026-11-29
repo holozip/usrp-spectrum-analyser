@@ -22,13 +22,21 @@ function connectionStatus(latest, frozen, disconnected) {
   return mode + (latest.continuous ? ' · Continuous capture' : ' · Sweeping');
 }
 
-function captureDescription(shown) {
+function captureDescription(shown, view) {
   if (!shown?.number) return 'Waiting for the first sweep';
   let description;
   if (shown.continuous) {
-    const tuning = shown.full_window ? 'Full 56 MHz window · DC and filter edges visible' : 'Fixed tuning';
-    description = tuning + ' · ' + (shown.rate_hz / 1e6) + ' MS/s · '
-      + shown.fft_size.toLocaleString() + '-point FFT' + (shown.gaps ? ' · RX gaps ' + shown.gaps : '');
+    const [low, high] = view ?? FULL_RANGE;
+    const span = high - low;
+    const visibleSpan = span < 1e6
+      ? (span / 1e3).toLocaleString(undefined, {maximumFractionDigits: 3}) + ' kHz'
+      : (span / 1e6).toLocaleString(undefined, {maximumFractionDigits: 2}) + ' MHz';
+    const sampleRate = (shown.rate_hz / 1e6).toLocaleString(undefined, {maximumFractionDigits: 3});
+    description = 'Fixed tuning · ' + visibleSpan + ' view · ' + sampleRate + ' MS/s capture';
+    if (shown.master_clock_hz) description += ' · ' + (shown.master_clock_hz / 1e6) + ' MHz clock';
+    description += ' · ' + shown.fft_size.toLocaleString() + '-point FFT';
+    if (shown.full_window && span >= shown.high - shown.low - 1) description += ' · DC and filter edges visible';
+    if (shown.gaps) description += ' · RX gaps ' + shown.gaps;
   } else {
     const focused = shown.low > FULL_RANGE[0] || shown.high < FULL_RANGE[1];
     description = (focused ? 'Focused sweep' : 'Full sweep') + ' · '
@@ -57,7 +65,7 @@ function detailStatus({latest, shown, frozen, view}, antenna, gain, averages, im
   if (imageEnabled && latest.continuous) image = ' · Image rejection available in swept views';
   else if (imageEnabled && !shown?.imageSet) image = ' · Waiting for three sweeps';
   else if (shown?.imageSet) image = ' · One result per three sweeps';
-  return captureDescription(shown) + image;
+  return captureDescription(shown, view) + image;
 }
 
 export default function Dashboard() {

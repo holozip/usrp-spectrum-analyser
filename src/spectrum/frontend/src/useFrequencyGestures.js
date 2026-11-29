@@ -1,5 +1,6 @@
 import {useRef, useState} from 'react';
-import {wheelZoom} from './chartEvents.js';
+import {verticalWheelPixels} from './chartEvents.js';
+import {stepFrequencyZoom} from './frequencyZoom.js';
 import {
   clamp, constrainRange, FULL_RANGE, LEFT_MARGIN, minimumSpan, RIGHT_MARGIN,
 } from './spectrumData.js';
@@ -11,11 +12,14 @@ function pointerPosition(event, surface, isSpectrum) {
   return {fraction: (event.clientX - bounds.left - left) / width, width};
 }
 
-export function useFrequencyGestures({view, shown, previewRange, commitRange, cancelFocusDelay, tuneAt}) {
+const WHEEL_STEP_PIXELS = 48;
+
+export function useFrequencyGestures({view, shown, fixedSpans, previewRange, commitRange, cancelFocusDelay, tuneAt}) {
   const [cursor, setCursor] = useState(null);
   const [selection, setSelection] = useState(null);
   const [panningSurface, setPanningSurface] = useState(null);
   const drag = useRef(null);
+  const wheelInput = useRef(null);
   const ready = Boolean(shown?.trace.length);
 
   function boundedRange(low, high) {
@@ -27,12 +31,11 @@ export function useFrequencyGestures({view, shown, previewRange, commitRange, ca
     commitRange(boundedRange(low, high), delay);
   }
 
-  function zoom(fraction, factor, delay = 0) {
-    const [low, high] = view ?? FULL_RANGE;
-    const span = high - low;
-    const nextSpan = clamp(span * factor, minimumSpan(shown), FULL_RANGE[1] - FULL_RANGE[0]);
-    const anchor = low + fraction * span;
-    commit(anchor - fraction * nextSpan, anchor + (1 - fraction) * nextSpan, delay);
+  function zoom(fraction, direction) {
+    const next = stepFrequencyZoom(view, fraction, direction, minimumSpan(shown), fixedSpans);
+    if (next === view) return;
+    setCursor(null);
+    commitRange(next, 120);
   }
 
   function wheel(event, isSpectrum) {
@@ -41,12 +44,21 @@ export function useFrequencyGestures({view, shown, previewRange, commitRange, ca
     if (width <= 0 || fraction < 0 || fraction > 1) return;
     event.preventDefault();
     if (Math.abs(event.deltaX) > Math.abs(event.deltaY) && !event.ctrlKey) {
+      wheelInput.current = null;
       const [low, high] = view ?? FULL_RANGE;
       const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? width : 1;
       const shift = (high - low) * event.deltaX * units / width;
       commit(low + shift, high + shift, 120);
     } else {
-      zoom(fraction, wheelZoom(event), 120);
+      const delta = verticalWheelPixels(event);
+      if (!delta) return;
+      const previous = wheelInput.current;
+      const time = event.timeStamp;
+      const remainder = previous && time - previous.time < 160 && Math.sign(previous.delta) === Math.sign(delta)
+        ? previous.delta : 0;
+      const distance = remainder + delta;
+      wheelInput.current = {time, delta: distance % WHEEL_STEP_PIXELS};
+      if (Math.abs(distance) >= WHEEL_STEP_PIXELS) zoom(fraction, Math.sign(distance));
     }
   }
 
@@ -57,10 +69,10 @@ export function useFrequencyGestures({view, shown, previewRange, commitRange, ca
     switch (event.key) {
       case '+':
       case '=':
-        zoom(cursor != null && cursor >= 0 && cursor <= 1 ? cursor : 0.5, 0.8, 120);
+        zoom(cursor != null && cursor >= 0 && cursor <= 1 ? cursor : 0.5, -1);
         break;
       case '-':
-        zoom(cursor != null && cursor >= 0 && cursor <= 1 ? cursor : 0.5, 1.25, 120);
+        zoom(cursor != null && cursor >= 0 && cursor <= 1 ? cursor : 0.5, 1);
         break;
       case 'ArrowLeft':
         commit(low - shift, high - shift, 120);

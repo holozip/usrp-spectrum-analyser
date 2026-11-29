@@ -37,7 +37,7 @@ Vivado is needed only to rebuild the image. To install a system-wide copy, run `
 
 ## Inspect a signal
 
-- Scroll over the spectrum or waterfall to zoom around the pointer. Drag to pan, or hold **Shift** while dragging to select a range. **Full spectrum** returns to 70 MHz–6 GHz.
+- Scroll over the spectrum or waterfall to step through rounded bandwidths around the pointer, including each receiver rate threshold. Drag to pan, or hold **Shift** while dragging to select an exact range. **Full spectrum** returns to 70 MHz–6 GHz.
 - With keyboard focus on either chart, use **+** or **−** to zoom, **←** or **→** to pan, and **Home** for the full spectrum. On the power axis, use **+** or **−** to scale, **↑** or **↓** to pan, and **Home** to reset.
 - On the left dBFS axis, drag to pan vertically, scroll to scale around the pointer, or double-click to reset to −120 through 0 dBFS.
 - Drag the divider to resize both panels, or focus it and use **↑**, **↓**, **Home**, or **End**. A taller waterfall shows more history at one device pixel per row.
