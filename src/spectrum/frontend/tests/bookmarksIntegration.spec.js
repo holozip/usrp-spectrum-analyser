@@ -35,10 +35,12 @@ test.afterEach(async ({playwright, baseURL}) => {
   } finally {await cleanup.dispose();}
 });
 
-test('HTTP-created bookmarks share UI edits, persistence, recall and deletion', async ({page, request}) => {
+test('HTTP-created bookmarks support UI edits, channel creation, external recall and deletion', async ({page, request}) => {
   await request.post('/api/focus', {data: [100e6, 102e6]});
+  const stationName = 'API integration signal';
   const created = await request.post('/api/bookmarks', {data: {
-    frequency_hz: 101e6, bandwidth_hz: 150e3, tag: 'Demo', title: 'API integration signal', modulation: 'Broadcast FM', notes: 'Unverified demo observation',
+    frequency_hz: 101e6, bandwidth_hz: 150e3, tag: 'Demo', title: stationName + ' · 101.0000 MHz',
+    modulation: 'Broadcast FM', notes: 'Unverified demo observation',
   }});
   expect(created.status()).toBe(201);
   const bookmark = await created.json();
@@ -63,20 +65,36 @@ test('HTTP-created bookmarks share UI edits, persistence, recall and deletion', 
     await page.reload();
     await page.getByRole('button', {name: 'Bookmarks', exact: true}).click();
      await expect(panel.getByText('Edited by the browser, stored on the server', {exact: true})).toBeVisible();
-     await page.getByRole('group', {name: 'Visible spectrum bookmarks'})
-       .getByRole('button', {name: /^Tune to API integration signal, 101\.0000 MHz/}).click();
-     await expect(page.locator('#plot')).toHaveAttribute('aria-label', /100.7000 MHz to 101.3000 MHz/);
-    const channel = page.getByRole('complementary', {name: 'Channel controls'});
-    await expect(channel.getByLabel('Frequency (MHz)')).toHaveValue('101');
-    await expect(channel.getByLabel('Demodulator')).toHaveValue('wfm');
-    await expect(channel.getByLabel('Filter (kHz)')).toHaveValue('200');
     const listen = async () => (await (await request.get('/api/listen')).json());
-    expect((await listen()).settings).toBe(null);
-    await expect.poll(async () => (await listen()).capture?.focus).toEqual([100.7e6, 101.3e6]);
-    await expect(channel.getByRole('button', {name: 'Listen', exact: true})).toBeEnabled();
+    await expect.poll(async () => (await listen()).capture?.focus).toEqual([100e6, 102e6]);
     const started = await request.post('/api/listen', {data: {mode: 'iq', frequency_hz: 101100000}});
     expect(started.status()).toBe(200);
-    await expect(channel.getByRole('status')).toHaveText('Streaming IQ');
+    const add = panel.getByRole('button', {name: '+ Channel from ' + bookmark.title, exact: true});
+    await add.click();
+    const channel = page.getByRole('complementary', {name: 'Channel controls'});
+    const tabName = stationName + ' · 101 MHz';
+    const added = channel.getByRole('tab', {name: tabName, exact: true});
+    await expect(added).toHaveAttribute('aria-selected', 'true');
+    const addedPanel = channel.getByRole('tabpanel', {name: tabName, exact: true});
+    await expect(addedPanel.getByLabel('Filter (kHz)')).toHaveValue('200');
+    const live = await listen();
+    expect(live.settings).toMatchObject({frequency_hz: 101100000, mode: 'iq'});
+    expect(live.channels.map(item => item.settings)).toMatchObject([{frequency_hz: 101e6, mode: 'wfm', filter_hz: 200e3}]);
+    await page.getByRole('tab', {name: 'Bookmarks'}).click();
+    await add.click();
+    await expect(added).toHaveAttribute('aria-selected', 'true');
+    expect((await listen()).channels).toHaveLength(1);
+    let extra = (await listen()).channels[0];
+    const retuned = await request.post('/api/listen/channels/' + extra.id, {
+      data: {settings: {...extra.settings, frequency_hz: 101050000}, revision: extra.revision},
+    });
+    expect(retuned.ok()).toBe(true);
+    const renamed = channel.getByRole('tab', {name: stationName + ' · 101.05 MHz', exact: true});
+    await expect(renamed).toHaveAttribute('aria-selected', 'true');
+    await page.reload();
+    await expect(renamed).toBeVisible();
+    extra = (await listen()).channels[0];
+    await request.post('/api/listen/channels/' + extra.id, {data: {settings: null, revision: extra.revision}});
     await page.getByRole('tab', {name: 'Bookmarks'}).click();
     await panel.getByRole('button', {name: 'Close bookmarks'}).click();
     const recalled = await request.post(path + '/tune', {data: {span_hz: 500e3}});
@@ -143,8 +161,19 @@ test('bookmark controls and plot flags fit on desktop and phone', async ({page, 
   await page.setViewportSize({width: 320, height: 700});
   await expectControlsInPanel();
   expect(await panel.evaluate(element => element.scrollHeight === element.clientHeight)).toBe(true);
-  await list.getByRole('button', {name: 'Listen to ' + longTitle, exact: true}).click({trial: true});
+  await list.getByRole('button', {name: '+ Channel from ' + longTitle, exact: true}).click({trial: true});
   await list.getByRole('button', {name: 'Delete ' + longTitle, exact: true}).click();
   await expectControlsInPanel();
   await list.getByRole('button', {name: 'Keep bookmark', exact: true}).click();
+  await list.getByRole('button', {name: '+ Channel from ' + longTitle, exact: true}).click();
+  const named = page.getByRole('tab', {name: longTitle + ' · 101.05 MHz', exact: true});
+  await expect(named).toHaveAttribute('aria-selected', 'true');
+  const close = page.getByRole('button', {name: 'Stop and close ' + longTitle + ' · 101.05 MHz', exact: true});
+  await expect(close).toBeVisible();
+  const closeBounds = await close.boundingBox();
+  expect(closeBounds.x + closeBounds.width).toBeLessThanOrEqual(320);
+  expect(await named.evaluate(tab => {
+    const frequency = tab.querySelector('.channel-tab-frequency').getBoundingClientRect();
+    return frequency.right <= tab.getBoundingClientRect().right && frequency.right <= innerWidth;
+  })).toBe(true);
 });

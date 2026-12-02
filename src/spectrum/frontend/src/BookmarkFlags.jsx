@@ -16,7 +16,7 @@ function BookmarkTail({flag, anchor}) {
   </g>;
 }
 
-export function BookmarkFlags({bookmarks, data, layout, power, inspect, tune, tuneDisabled}) {
+export function BookmarkFlags({bookmarks, data, layout, power, inspect, addChannel, addChannelDisabled}) {
   const [placement, setPlacement] = useState(null);
   const visible = bookmarks.filter(bookmark => bookmark.frequency_hz >= data.low && bookmark.frequency_hz <= data.high);
   const frequencies = visible.map(bookmark => [bookmark.id, bookmark.frequency_hz])
@@ -48,11 +48,11 @@ export function BookmarkFlags({bookmarks, data, layout, power, inspect, tune, tu
           const level = measured == null ? 'no trace data' : `${measured.toFixed(1)} dBFS`;
           return `${member.title}, ${frequencyLabel(member.frequency_hz, true)}, ${level}`;
         }).join('; ');
-        const label = (grouped ? 'Inspect bookmarks: ' : 'Tune to ') + description;
+        const label = (grouped ? 'Inspect bookmarks: ' : '+ Channel from ') + description;
         return <button key={first.id} type="button" className="bookmark-flag"
           style={{left: flag.left, top: flag.top, width: flag.width, height: flag.height}}
-          title={label} aria-label={label} disabled={!grouped && tuneDisabled}
-          onClick={() => grouped ? inspect(members.map(member => member.id)) : tune(first)}>
+          title={label} aria-label={label} disabled={!grouped && addChannelDisabled}
+          onClick={() => grouped ? inspect(members.map(member => member.id)) : void addChannel(first)}>
           <span aria-hidden="true">⚑ </span>{grouped ? `${members.length} bookmarks` : first.title}
         </button>;
       })}

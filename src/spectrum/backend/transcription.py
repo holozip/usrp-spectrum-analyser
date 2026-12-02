@@ -14,7 +14,7 @@ import wave
 
 import numpy as np
 
-from .demodulation import signal
+from .demodulators.dsp import signal
 
 
 log = logging.getLogger(__name__)

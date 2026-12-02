@@ -3,7 +3,7 @@ import workletUrl from './channelAudioWorklet.js?url&no-inline';
 const AUDIO_RATE = 48000;
 const HEADER_SIZE = 12;
 
-export function createChannelAudio(volume, setStatus) {
+export function createChannelAudio(volume, setStatus, url = '/api/listen/audio') {
   if (!window.AudioContext || !('audioWorklet' in AudioContext.prototype)) {
     throw new Error('AudioWorklet is unavailable');
   }
@@ -26,7 +26,7 @@ export function createChannelAudio(volume, setStatus) {
   void ready.catch(() => {});
 
   async function readStream() {
-    const response = await fetch('/api/listen/audio', {signal});
+    const response = await fetch(url, {signal});
     if (!response.ok || !response.body) throw new Error('Channel audio is temporarily unavailable');
     const channels = Number(response.headers.get('X-Audio-Channels') || 1);
     if (channels !== 1 && channels !== 2) throw new Error('Unsupported audio format');

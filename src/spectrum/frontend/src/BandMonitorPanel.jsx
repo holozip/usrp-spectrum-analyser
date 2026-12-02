@@ -1,28 +1,14 @@
 import {useState} from 'react';
-import {SidebarPanel} from './SidebarPanel.jsx';
 import {AIRBAND_TITLE} from './spectrumData.js';
 
-export function BandMonitorPanel({state, demo, configure, close, playback, openOutput}) {
+export function AirBandMonitor({state, demo, active, start, stop, pending, playback, openOutput}) {
   const [commandError, setCommandError] = useState(null);
-  const [pending, setPending] = useState(false);
   const [clearing, setClearing] = useState(false);
   const {timeline, loadError, autoplay, queued, toggleAutoplay, clearTimeline} = playback;
   const transmissions = timeline?.transmissions;
 
-  async function toggle() {
-    setPending(true);
-    setCommandError(null);
-    try {
-      await configure(!state.enabled);
-    } catch (failure) {
-      setCommandError(failure.message);
-    } finally {
-      setPending(false);
-    }
-  }
-
   async function clear() {
-    if (!window.confirm('Clear all Band Monitor clips and transcripts?')) return;
+    if (!window.confirm('Clear all Air Band Monitor clips and transcripts?')) return;
     setClearing(true);
     setCommandError(null);
     try {
@@ -38,22 +24,15 @@ export function BandMonitorPanel({state, demo, configure, close, playback, openO
     : !state.enabled ? 'Stopped' : !state.receiving ? 'Waiting for continuous capture…'
       : state.calibrating ? 'Calibrating noise floor…'
       : demo ? 'Monitoring simulated airband' : 'Monitoring airband');
-  const [low, high] = state.range_hz;
 
-  return <SidebarPanel id="band-monitor-panel" label="Band Monitor" title="Band Monitor"
-    closeLabel="Close Band Monitor" close={close}>
-    <div className="band-monitor-controls">
-      <div>
-        <strong>{AIRBAND_TITLE}</strong>
-        <p>{low / 1e6}–{high / 1e6} MHz · AM</p>
-      </div>
-      <button type="button" onClick={toggle} disabled={pending || !state.available}>
-        {state.enabled ? 'Stop' : 'Start'}
-      </button>
-    </div>
+  return <section aria-label={AIRBAND_TITLE} className="channel-output">
     <p role="status" className="band-monitor-status" data-receiving={state.receiving}>
       {status}{state.enabled && state.gaps > 0 ? ' · Capture gaps ' + state.gaps : ''}
     </p>
+    {active && <div className="band-timeline-actions">
+      {state.error && <button type="button" disabled={pending} onClick={start}>Retry Air Band Monitor</button>}
+      <button type="button" disabled={pending} onClick={stop}>Stop Air Band Monitor</button>
+    </div>}
     {commandError && <p role="alert">{commandError}</p>}
     <div className="band-timeline" role="region" aria-label="Recordings">
       <div className="band-timeline-heading">
@@ -72,5 +51,5 @@ export function BandMonitorPanel({state, demo, configure, close, playback, openO
       {Boolean(transmissions?.length) && <p>{transmissions.length} {transmissions.length === 1 ? 'recording' : 'recordings'}</p>}
       <button className="open-receiver-output" type="button" onClick={() => openOutput('airband')}>Open airband output</button>
     </div>
-  </SidebarPanel>;
+  </section>;
 }

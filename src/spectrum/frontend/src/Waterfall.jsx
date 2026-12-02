@@ -1,7 +1,8 @@
 import {useLayoutEffect, useRef, useState} from 'react';
 import {useChartWheel, watchPixelRatio} from './chartEvents.js';
-import {clamp, channelPassband} from './spectrumData.js';
+import {clamp, channelPassbands} from './spectrumData.js';
 import {createWaterfallCanvas} from './waterfallCanvas.js';
+import {ChannelMarkers} from './ChannelMarkers.jsx';
 
 const MIN_COLOR = -160;
 const MAX_COLOR = 0;
@@ -61,22 +62,29 @@ function ColorRange({limits, setLimits, autoRange, canAutoRange}) {
   );
 }
 
-export function Waterfall({shown, data, view, frozen, gestures, channel, monitored}) {
+export function Waterfall({shown, data, view, frozen, gestures, channel, tuning, monitored}) {
   const canvas = useRef(null);
   const rows = useRef(null);
   const renderer = useRef(null);
   const [limits, setLimits] = useState([-115, -35]);
   const [canAutoRange, setCanAutoRange] = useState(false);
+  const [size, setSize] = useState({width: 0, height: 0});
   const [low, high] = limits;
-  const passband = channelPassband(channel, data.low, data.high);
+  const passbands = channelPassbands(channel, data.low, data.high);
 
   useLayoutEffect(() => {
-    const drawing = createWaterfallCanvas(canvas.current, rows.current, setCanAutoRange);
+    const container = rows.current;
+    const drawing = createWaterfallCanvas(canvas.current, container, setCanAutoRange);
     renderer.current = drawing;
-    drawing.resize();
-    const observer = new ResizeObserver(drawing.resize);
-    observer.observe(rows.current);
-    const stopWatching = watchPixelRatio(drawing.resize);
+    function resize() {
+      drawing.resize();
+      const {clientWidth: width, clientHeight: height} = container;
+      setSize(previous => previous.width === width && previous.height === height ? previous : {width, height});
+    }
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(container);
+    const stopWatching = watchPixelRatio(resize);
     return () => {
       observer.disconnect();
       stopWatching();
@@ -121,8 +129,9 @@ export function Waterfall({shown, data, view, frozen, gestures, channel, monitor
         {monitored && <div className="band-monitor-waterfall-range" aria-hidden="true"
           data-start-edge={monitored.startVisible} data-end-edge={monitored.endVisible} data-pending={Boolean(monitored.status)}
           style={{left: `${100 * monitored.visible[0]}%`, width: `${100 * (monitored.visible[1] - monitored.visible[0])}%`}} />}
-        {passband && <div className="channel-waterfall-passband" aria-hidden="true"
-          style={{left: `${100 * passband[0]}%`, width: `${100 * (passband[1] - passband[0])}%`}} />}
+        {passbands.map(([left, right, center]) => <div key={`${left}:${right}:${center}`} className="channel-waterfall-passband" aria-hidden="true"
+          style={{left: `${100 * left}%`, width: `${100 * (right - left)}%`}} />)}
+        <ChannelMarkers channel={tuning} data={data} surface="Waterfall" width={size.width} height={size.height - 4} />
       </div>
     </div>
   );

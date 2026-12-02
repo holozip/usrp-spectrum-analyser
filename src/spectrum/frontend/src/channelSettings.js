@@ -1,4 +1,8 @@
-import {channelEdges, FULL_RANGE} from './spectrumData.js';
+import {AIRBAND_MODE, AIRBAND_RANGE, AIRBAND_TITLE, channelEdges, FULL_RANGE} from './spectrumData.js';
+
+const airbandWidth = AIRBAND_RANGE[1] - AIRBAND_RANGE[0];
+export const PRIMARY_CHANNEL_TAB = 'channel-primary';
+export const NEW_CHANNEL_TAB = 'channel-new';
 
 export const MODES = {
   usb: {label: 'USB · Upper sideband', width: 2700, min: 500, max: 4000},
@@ -10,11 +14,38 @@ export const MODES = {
   acars: {label: 'ACARS · Aircraft data link', width: 10000, min: 8000, max: 20000},
   pager: {label: 'Pager · POCSAG / FLEX', width: 20000, min: 10000, max: 25000},
   telemetry: {label: 'Telemetry · VHF pulse packets', width: 20000, min: 10000, max: 25000},
+  vhf_qpsk: {label: 'Orbit LN · VHF QPSK / 64-QAM', width: 12500, min: 12500, max: 25000},
+  [AIRBAND_MODE]: {label: AIRBAND_TITLE, width: airbandWidth, min: airbandWidth, max: airbandWidth},
   iq: {label: 'IQ · Complex samples', width: 25000, min: 1000, max: 40000},
+  iq_wide: {label: 'Wide IQ · 480 kS/s', width: 320000, min: 280000, max: 400000},
 };
 
 export function isAudioMode(mode) {
-  return Boolean(mode && !['iq', 'acars', 'pager', 'telemetry'].includes(mode));
+  return Boolean(mode && !isLegacyOrbitMode(mode)
+    && !['iq', 'iq_wide', 'acars', 'pager', 'telemetry', 'vhf_qpsk', AIRBAND_MODE].includes(mode));
+}
+
+export function isLegacyOrbitMode(mode) {
+  return mode === 'orbit_ln' || mode === 'orbit_duplex';
+}
+
+export function channelTitle(settings) {
+  const name = MODES[settings.mode].label.split(' · ')[0];
+  return settings.mode === AIRBAND_MODE ? name : `${settings.frequency_hz / 1e6} MHz · ${name}`;
+}
+
+export function channelTabId(id) {
+  return `channel-${id}`;
+}
+
+export function frequencyLimits(settings, [low, high]) {
+  const [left, right] = channelEdges({...settings, frequency_hz: 0});
+  const step = settings.mode === 'usb' || settings.mode === 'lsb' ? 10 : 100;
+  return {min: Math.ceil(low - left), max: Math.floor(high - right), step};
+}
+
+export function snapFrequency(frequency, {min, max, step}) {
+  return Math.max(min, Math.min(max, Math.round(frequency / step) * step));
 }
 
 export function defaultChannelSetting(frequency, mode, bandwidth) {
@@ -33,11 +64,16 @@ export function bookmarkChannelSetting(bookmark) {
     : ['wfm', 'fm-w', 'wide fm', 'broadcast fm', 'broadcast fm mono'].includes(label) ? 'wfm'
       : ['fm stereo', 'wfm stereo', 'broadcast fm stereo', 'wfm_st'].includes(label) ? 'wfm_stereo'
       : ['pocsag', 'flex', 'pocsag / flex'].includes(label) ? 'pager'
-      : Object.hasOwn(MODES, label) ? label : undefined;
+      : isLegacyOrbitMode(label) || ['orbit ln', 'vhf qpsk'].includes(label) ? 'vhf_qpsk'
+      : label !== AIRBAND_MODE && Object.hasOwn(MODES, label) ? label : undefined;
   return defaultChannelSetting(bookmark.frequency_hz, mode, bookmark.bandwidth_hz);
 }
 
 export function settingsFromDraft(draft) {
+  if (draft.mode === AIRBAND_MODE) {
+    const [low, high] = AIRBAND_RANGE;
+    return defaultChannelSetting((low + high) / 2, AIRBAND_MODE);
+  }
   return {mode: draft.mode,
     frequency_hz: Math.round(Number(draft.frequency_text ?? draft.frequency_hz / 1e6) * 1e6),
     filter_hz: Math.round(Number(draft.filter_text ?? draft.filter_hz / 1000) * 1000),

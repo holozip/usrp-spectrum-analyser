@@ -89,7 +89,7 @@ test('Output searches across receiver modes and holds the selected item when upd
   await expect(output).toBeHidden();
   await channelTab.press('Home');
   await expect(outputTab).toBeFocused();
-  await expect(tabs.getByRole('tab')).toHaveCount(4);
+  await expect(tabs.getByRole('tab')).toHaveText(['Output', 'Channel', 'Bookmarks']);
   await expect(output.getByRole('status')).toHaveText('Paused');
 
   clip.transcript = 'Runway inspection complete.';
@@ -131,6 +131,7 @@ test('Output searches across receiver modes and holds the selected item when upd
   expect(autoRange.x + autoRange.width).toBeLessThan(spectrumBounds.x + spectrumBounds.width);
   await expect(page.getByRole('separator', {name: 'Side panel width'})).toBeHidden();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await page.unrouteAll({behavior: 'wait'});
 });
 
 test('side panel width can be dragged and adjusted with the keyboard, and survives reload', async ({page}) => {

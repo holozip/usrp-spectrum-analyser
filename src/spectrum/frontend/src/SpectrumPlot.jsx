@@ -5,6 +5,7 @@ import {AIRBAND_TITLE, clamp, DEFAULT_POWER, frequencyLabel, LEFT_MARGIN, RIGHT_
 import {BookmarkFlags} from './BookmarkFlags.jsx';
 import {BookmarkSelection} from './BookmarkSelection.jsx';
 import {BandMonitorMarkers} from './BandMonitorMarkers.jsx';
+import {ChannelMarkers} from './ChannelMarkers.jsx';
 
 const MIN_POWER = -160;
 const MAX_POWER = 20;
@@ -97,7 +98,7 @@ function PowerAxis({layout, power, setPower, clearCursor}) {
 }
 
 export function SpectrumPlot({
-  toolsRef, data, view, gestures, bookmarks, bookmarkActions, bookmarkSelection, channel, monitored,
+  toolsRef, data, view, gestures, bookmarks, bookmarkActions, bookmarkSelection, channel, tuning, monitored,
   bandTimeline, activeBandFrequencies, playingBandClip, replayBandClip,
 }) {
   const plot = useRef(null);
@@ -132,6 +133,8 @@ export function SpectrumPlot({
   }, [layout, data, view, power, cursor, selection, channel, monitored]);
 
   useChartWheel(plot, event => {if (!bookmarkSelection) gestures.wheel(event, true);});
+  const markerTop = layout.top + (monitored ? 42 : 5);
+  const markerBottom = monitored ? 66 : 34;
   const fine = data.high - data.low < 20e6;
   const band = view ? frequencyLabel(data.low, fine) + ' to ' + frequencyLabel(data.high, fine) : '70 MHz to 6 GHz';
   return (
@@ -159,9 +162,12 @@ export function SpectrumPlot({
         </span>
       </div>}
       {bookmarks && <BookmarkFlags bookmarks={bookmarks} data={data} layout={layout} power={power}
-        inspect={bookmarkActions.inspect} tune={bookmarkActions.tune} tuneDisabled={bookmarkActions.tuneDisabled} />}
+        inspect={bookmarkActions.inspect} addChannel={bookmarkActions.addChannel} addChannelDisabled={bookmarkActions.addChannelDisabled} />}
       <BandMonitorMarkers layout={layout} data={data} monitoring={Boolean(monitored)}
         timeline={bandTimeline} active={activeBandFrequencies} playing={playingBandClip} replay={replayBandClip} />
+      <ChannelMarkers channel={tuning} data={data} surface="Spectrum" width={layout.width - LEFT_MARGIN - RIGHT_MARGIN}
+        height={layout.height - markerTop - markerBottom}
+        style={{left: LEFT_MARGIN, right: RIGHT_MARGIN, top: markerTop, bottom: markerBottom}} />
       {bookmarkSelection && <BookmarkSelection {...bookmarkSelection} data={data} layout={layout} />}
     </>
   );

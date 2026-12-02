@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .bookmarks import BookmarkStore, default_bookmark_path
 from .dashboard_http import DashboardHandler
-from .paging import find_multimon
+from .demodulators.pager import find_multimon
 from .receiver import DEFAULT_AVERAGES, MAX_AVERAGES, MAX_RATE, RX_ANTENNAS, RX_PORTS
 from .sweep import Sweep
 from .transcription import WhisperTranscriber
@@ -87,5 +87,7 @@ def main():
                 server.serve_forever()
             except KeyboardInterrupt:
                 pass
+            finally:
+                sweep.listening.orbit_recording.stop(wait=True)
     finally:
         bookmarks.close()

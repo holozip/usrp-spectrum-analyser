@@ -8,6 +8,11 @@ async function mockBookmarks(page, initial = []) {
   const state = {bookmarks: initial, focus: [100e6, 102e6], navigation: 8, revision: 1, level: -65, fail: null, failLoad: false};
   const writes = [];
   let number = 0;
+  const channels = [];
+  function listen() {
+    return {available: true, settings: null, revision: 0, channels,
+      capture: state.focus && {focus: state.focus, window: state.focus}};
+  }
   await page.route('**/api/**', async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -17,6 +22,7 @@ async function mockBookmarks(page, initial = []) {
       low: state.focus?.[0] ?? 70e6, high: state.focus?.[1] ?? 6e9, focus: state.focus,
       capture_focus: state.focus, navigation_revision: state.navigation, progress: 1, seconds: .08, hops: 1,
       gain: 35, requested_gain: 35, fft_averages: 8, requested_averages: 8,
+      listen: listen(),
     }});
     if (path.startsWith('/api/detail/')) {
       const body = Buffer.alloc(32 * 4);
@@ -24,6 +30,16 @@ async function mockBookmarks(page, initial = []) {
       return route.fulfill({body, contentType: 'application/octet-stream'});
     }
     if (path === '/api/gain-stages') return route.fulfill({json: []});
+    if (path === '/api/listen/channels' && method === 'POST') {
+      const body = request.postDataJSON();
+      writes.push({path, method, body});
+      if (state.fail === method) {
+        state.fail = null;
+        return route.fulfill({status: 503, json: {error: 'Channel unavailable'}});
+      }
+      channels.push({id: channels.length + 1, settings: body, revision: 1, applied_revision: 1});
+      return route.fulfill({json: listen()});
+    }
     if (path === '/api/focus') {
       const focus = request.postDataJSON();
       writes.push({path, body: focus});
@@ -40,12 +56,6 @@ async function mockBookmarks(page, initial = []) {
       writes.push({path, method, body});
       if (state.fail === method) {state.fail = null; return route.fulfill({status: 503, json: {error: 'Storage unavailable'}});}
       const id = path.split('/')[3];
-      if (path.endsWith('/tune')) {
-        const bookmark = state.bookmarks.find(item => item.id === id);
-        const span = body.span_hz ?? (bookmark.bandwidth_hz == null ? 2e6 : Math.max(30000, Math.min(56e6, 3 * bookmark.bandwidth_hz)));
-        state.focus = [bookmark.frequency_hz - span / 2, bookmark.frequency_hz + span / 2];
-        return route.fulfill({json: {bookmark, focus: state.focus, navigation_revision: ++state.navigation}});
-      }
       if (method === 'POST') {
         const bookmark = {...makeBookmark('added-' + state.revision++, body.title), ...body};
         state.bookmarks.push(bookmark);
@@ -100,24 +110,49 @@ test('bookmark CRUD persists across reload, failures preserve edits, deletion is
   expect(writes.every(write => write.path.startsWith('/api/bookmarks'))).toBe(true);
 });
 
-test('tuning uses dedicated endpoint; external recalls sync once without undoing later gestures or freeze', async ({page}) => {
+test('a bookmark outside the view focuses the receiver and adds a channel; external recalls still update the view', async ({page}) => {
   const {state, writes} = await mockBookmarks(page, [makeBookmark('station', 'Remote station', 145e6)]);
   await page.goto('/');
   await expect(page.locator('#plot')).toHaveAttribute('aria-label', /100.0000 MHz to 102.0000 MHz/);
   await page.getByRole('button', {name: 'Bookmarks', exact: true}).click();
-  await page.getByRole('button', {name: 'Tune to 145.0000 MHz, Remote station', exact: true}).click();
+  await page.getByRole('button', {name: '+ Channel from Remote station', exact: true}).click();
   await expect(page.locator('#plot')).toHaveAttribute('aria-label', /144.0000 MHz to 146.0000 MHz/);
-  expect(writes).toEqual([{path: '/api/bookmarks/station/tune', method: 'POST', body: {span_hz: 2e6}}]);
+  await expect(page.getByRole('tab', {name: 'Remote station · 145 MHz'})).toHaveAttribute('aria-selected', 'true');
+  expect(writes.map(write => write.path)).toEqual(['/api/focus', '/api/listen/channels']);
   await page.getByRole('button', {name: 'Freeze trace'}).click();
   state.focus = [432e6, 434e6]; state.navigation++;
   await expect(page.locator('#plot')).toHaveAttribute('aria-label', /432.0000 MHz to 434.0000 MHz/);
   await expect(page.getByRole('button', {name: 'Freeze trace'})).toHaveAttribute('aria-pressed', 'true');
   await page.locator('#plot').press('+');
-  await expect.poll(() => writes.filter(write => write.path === '/api/focus').length).toBe(1);
+  await expect.poll(() => writes.filter(write => write.path === '/api/focus').length).toBe(2);
   const localLabel = await page.locator('#plot').getAttribute('aria-label');
   await page.waitForResponse(response => response.url().endsWith('/api/sweep'));
   await expect(page.locator('#plot')).toHaveAttribute('aria-label', localLabel);
-  expect(state.navigation).toBe(10);
+  expect(state.navigation).toBe(9);
+});
+
+test('a bookmark can widen the shared capture and reports when the channels cannot share it', async ({page}) => {
+  const {state, writes} = await mockBookmarks(page, [
+    makeBookmark('local', 'Local station', 101e6),
+    {...makeBookmark('nearby', 'Nearby Orbit 102.2000 MHz', 102.2e6), modulation: 'Orbit LN'},
+    makeBookmark('distant', 'Distant station', 145e6),
+  ]);
+  await page.goto('/');
+  await page.getByRole('button', {name: 'Bookmarks', exact: true}).click();
+  const panel = page.getByRole('complementary', {name: 'Spectrum bookmarks'});
+  const tabs = page.getByRole('tablist', {name: 'Tuned channels'});
+  await panel.getByRole('button', {name: '+ Channel from Local station', exact: true}).click();
+  await expect(tabs.getByRole('tab', {name: 'Local station · 101 MHz'})).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('tab', {name: 'Bookmarks', exact: true}).click();
+  await panel.getByRole('button', {name: '+ Channel from Nearby Orbit 102.2000 MHz', exact: true}).click();
+  await expect(tabs.getByRole('tab', {name: 'Nearby Orbit · 102.2 MHz'})).toHaveAttribute('aria-selected', 'true');
+  await expect(tabs.getByRole('tab', {name: 'Local station · 101 MHz'})).toBeVisible();
+  expect(state.focus[0]).toBeLessThan(100.9e6);
+  expect(state.focus[1]).toBeGreaterThan(102.20625e6);
+  await page.getByRole('tab', {name: 'Bookmarks', exact: true}).click();
+  await panel.getByRole('button', {name: '+ Channel from Distant station', exact: true}).click();
+  await expect(panel.getByRole('alert')).toContainText('The bookmark and running channels cannot fit in one IQ capture');
+  expect(writes.map(write => write.path)).toEqual(['/api/listen/channels', '/api/focus', '/api/listen/channels']);
 });
 
 test('external bookmarks appear while open; flags follow visibility and crowded mobile labels stay disjoint', async ({page}) => {
@@ -198,7 +233,7 @@ test('server revision reset allows new external recalls without repeating them o
   expect(state.navigation).toBe(1);
 });
 
-test('a later local gesture cancels a bookmark recall waiting for an older focus write', async ({page}) => {
+test('a later local gesture cancels a bookmark channel waiting for an older focus write', async ({page}) => {
   const {state, writes} = await mockBookmarks(page, [makeBookmark('station', 'Remote station', 145e6)]);
   await page.goto('/');
   await expect(page.locator('#plot')).toHaveAttribute('aria-label', /100.0000 MHz to 102.0000 MHz/);
@@ -208,13 +243,13 @@ test('a later local gesture cancels a bookmark recall waiting for an older focus
   try {
     await page.locator('#plot').press('+');
     await expect.poll(() => writes.length).toBe(1);
-    await page.getByRole('button', {name: 'Tune to 145.0000 MHz, Remote station', exact: true}).click();
-    await expect(page.getByRole('button', {name: 'Tune to 145.0000 MHz, Remote station', exact: true})).toBeDisabled();
+    await page.getByRole('button', {name: '+ Channel from Remote station', exact: true}).click();
+    await expect(page.getByRole('button', {name: '+ Channel from Remote station', exact: true})).toBeDisabled();
     await page.locator('#plot').press('ArrowRight');
   } finally {hold.resolve();}
   await expect.poll(() => writes.filter(write => write.path === '/api/focus').length).toBe(2);
-  await expect(page.getByRole('button', {name: 'Tune to 145.0000 MHz, Remote station', exact: true})).toBeEnabled();
-  expect(writes.filter(write => write.path.endsWith('/tune'))).toEqual([]);
+  await expect(page.getByRole('button', {name: '+ Channel from Remote station', exact: true})).toBeEnabled();
+  expect(writes.filter(write => write.path === '/api/listen/channels')).toEqual([]);
   expect(state.navigation).toBe(8);
   await expect.poll(() => state.focus).toEqual(writes[1].body);
 });
@@ -233,24 +268,26 @@ test('bookmark load failure offers retry and recovers without reload', async ({p
   expect(writes).toEqual([]);
 });
 
-test('plot flag recall failures are actionable and the saved bookmark can be tuned or deleted', async ({page}) => {
+test('a plot flag adds its bookmarked channel and channel and delete errors remain actionable', async ({page}) => {
   const {state, writes} = await mockBookmarks(page,
     [{...makeBookmark('station', 'Local station', 101.4e6), bandwidth_hz: 150e3}]);
   await page.goto('/');
   await expect(page.locator('#plot')).toHaveAttribute('aria-label', /100.0000 MHz to 102.0000 MHz/);
   await page.getByRole('button', {name: 'Bookmarks', exact: true}).click();
   const panel = page.getByRole('complementary', {name: 'Spectrum bookmarks'});
-  const tune = page.getByRole('group', {name: 'Visible spectrum bookmarks'})
-    .getByRole('button', {name: /^Tune to Local station, 101\.4000 MHz/});
+  const flag = page.getByRole('group', {name: 'Visible spectrum bookmarks'})
+    .getByRole('button', {name: /^\+ Channel from Local station, 101\.4000 MHz/});
   state.fail = 'POST';
-  await tune.click();
-  await expect(panel.getByRole('alert')).toContainText('Could not tune to bookmark: Storage unavailable. Try again.');
+  await flag.click();
+  const channel = page.getByRole('complementary', {name: 'Channel controls'});
+  await expect(channel.getByRole('alert')).toContainText('Channel unavailable');
   await expect(page.locator('#plot')).toHaveAttribute('aria-label', /100.0000 MHz to 102.0000 MHz/);
   expect(state.focus).toEqual([100e6, 102e6]);
-  await expect(tune).toBeEnabled();
-  await tune.press('Enter');
-  await expect(page.locator('#plot')).toHaveAttribute('aria-label', /101.1750 MHz to 101.6250 MHz/);
-  expect(writes.slice(0, 2)).toEqual(Array(2).fill({path: '/api/bookmarks/station/tune', method: 'POST', body: {}}));
+  await expect(flag).toBeEnabled();
+  await flag.press('Enter');
+  await expect(channel.getByRole('tab', {name: 'Local station · 101.4 MHz'})).toHaveAttribute('aria-selected', 'true');
+  expect(writes.slice(0, 2).map(write => write.path)).toEqual(Array(2).fill('/api/listen/channels'));
+  await page.getByRole('tab', {name: 'Bookmarks', exact: true}).click();
   await panel.getByRole('button', {name: 'Delete Local station', exact: true}).click();
   state.fail = 'DELETE';
   await panel.getByRole('button', {name: 'Confirm delete', exact: true}).click();
@@ -262,7 +299,7 @@ test('plot flag recall failures are actionable and the saved bookmark can be tun
   expect(writes.filter(write => write.path === '/api/focus')).toEqual([]);
 });
 
-test('frozen spectrum selection, independent handles and numeric fields share one persistent draft; only Tune recalls', async ({page}) => {
+test('frozen spectrum selection, independent handles and numeric fields share one persistent bookmark draft', async ({page}) => {
   const {state, writes} = await mockBookmarks(page);
   await page.goto('/');
   await expect(page.locator('#plot')).toHaveAttribute('aria-label', /100.0000 MHz to 102.0000 MHz/);
@@ -301,9 +338,10 @@ test('frozen spectrum selection, independent handles and numeric fields share on
   await expect(panel.getByRole('list', {name: 'Saved signal bookmarks'})).toContainText('Local');
   expect(state.bookmarks[0]).toMatchObject({frequency_hz: 101e6, bandwidth_hz: 200e3, tag: 'Local', notes: 'Keep this draft while moving handles'});
   expect(writes).toHaveLength(1);
-  await panel.getByRole('button', {name: 'Tune to 101.0000 MHz, Picked signal', exact: true}).click();
-  await expect(page.locator('#plot')).toHaveAttribute('aria-label', /100.7000 MHz to 101.3000 MHz/);
-  expect(writes[1]).toMatchObject({path: '/api/bookmarks/added-1/tune', body: {}});
+  await panel.getByRole('button', {name: '+ Channel from Picked signal', exact: true}).click();
+  await expect(page.getByRole('tab', {name: 'Picked signal · 101 MHz'})).toHaveAttribute('aria-selected', 'true');
+  expect(writes[1]).toMatchObject({path: '/api/listen/channels',
+    body: {frequency_hz: 101e6, filter_hz: 200e3, mode: 'wfm'}});
   expect(writes.filter(write => write.path === '/api/focus')).toEqual([]);
 });
 
@@ -312,19 +350,20 @@ test('click selection and keyboard handles do not navigate; Escape restores norm
   await page.goto('/');
   await expect(page.locator('#plot')).toHaveAttribute('aria-label', /100.0000 MHz to 102.0000 MHz/);
   await page.getByRole('button', {name: 'Bookmark signal', exact: true}).click();
+  const form = page.getByRole('form', {name: 'New bookmark'});
   const selection = page.getByRole('group', {name: 'Select bookmark frequency and bandwidth', exact: true});
   const box = await selection.boundingBox();
   await selection.click({position: {x: box.width * .7, y: box.height * .9}});
-  await expect.poll(async () => Number(await page.getByLabel('Frequency (MHz)').inputValue())).toBeCloseTo(101.4, 4);
+  await expect.poll(async () => Number(await form.getByLabel('Frequency (MHz)').inputValue())).toBeCloseTo(101.4, 4);
   const centre = page.getByRole('slider', {name: 'Bookmark centre frequency', exact: true});
   await centre.focus();
   const original = Number(await centre.getAttribute('aria-valuenow'));
   await centre.press('ArrowRight');
   expect(Number(await centre.getAttribute('aria-valuenow'))).toBeGreaterThan(original);
   const lower = page.getByRole('slider', {name: 'Bookmark lower band edge', exact: true});
-  const oldWidth = Number(await page.getByLabel('Bandwidth (kHz)').inputValue());
+  const oldWidth = Number(await form.getByLabel('Bandwidth (kHz)').inputValue());
   await lower.press('Shift+ArrowLeft');
-  expect(Number(await page.getByLabel('Bandwidth (kHz)').inputValue())).toBeGreaterThan(oldWidth);
+  expect(Number(await form.getByLabel('Bandwidth (kHz)').inputValue())).toBeGreaterThan(oldWidth);
   expect(writes).toEqual([]);
   await lower.press('Escape');
   await expect(selection).toHaveCount(0);
@@ -369,12 +408,13 @@ test.describe('touch bookmark selection', () => {
     await page.goto('/');
     await expect(page.locator('#plot')).toHaveAttribute('aria-label', /100.0000 MHz to 102.0000 MHz/);
     await page.getByRole('button', {name: 'Bookmark signal', exact: true}).tap();
+    const form = page.getByRole('form', {name: 'New bookmark'});
     const selection = page.getByRole('group', {name: 'Select bookmark frequency and bandwidth', exact: true});
     await selection.scrollIntoViewIfNeeded();
     const box = await selection.boundingBox();
     await page.touchscreen.tap(box.x + box.width * .75, box.y + box.height * .9);
-    await expect.poll(async () => Number(await page.getByLabel('Frequency (MHz)').inputValue())).toBeCloseTo(101.5, 4);
-    await expect(page.getByLabel('Bandwidth (kHz)')).toHaveValue('100');
+    await expect.poll(async () => Number(await form.getByLabel('Frequency (MHz)').inputValue())).toBeCloseTo(101.5, 4);
+    await expect(form.getByLabel('Bandwidth (kHz)')).toHaveValue('100');
     expect(writes).toEqual([]);
     await page.getByRole('button', {name: 'Cancel', exact: true}).tap();
     await expect(selection).toHaveCount(0);

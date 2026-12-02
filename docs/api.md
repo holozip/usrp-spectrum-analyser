@@ -146,28 +146,50 @@ this is not a general browser-automation API or an MCP server.
 ## Channel receiver
 
 Channel processing uses the continuous IQ feeding the spectrum. SciPy is
-optional for spectrum-only operation. Starting, stopping, and changing a
-channel do not tune the radio or restart the stream. `/api/focus` and bookmark
-recall change the survey normally. Audio and IQ wait if a survey change
-leaves the channel outside the running capture.
+optional for spectrum-only operation. Narrow channels and IQ streams use the
+running capture. Air Band Monitor requests continuous capture across its
+full passband. Audio and IQ wait if a survey change leaves the channel
+outside the running capture.
 
 | Method | Route | Contract |
 | --- | --- | --- |
-| GET | `/api/listen` | Returns capability, settings, `power_dbfs` across the channel filter, `snr_db` estimated from nearby noise, squelch, and the current continuous `capture` with `center_hz`, `rate_hz`, `window`, and `focus`. Measurements are `null` when unavailable. This state also appears as `listen` in `/api/sweep`. |
-| POST | `/api/listen` | Activate or change a channel. Returns 409 if continuous capture is unavailable or the passband falls outside it. Returns 503 if the requested decoder dependency is unavailable. Send JSON `null` to stop processing, or `{"stop":"full"}` to also resume the full sweep. The response includes `survey_focus`. |
+| GET | `/api/listen` | Returns the primary channel's settings and measurements, the shared continuous `capture`, and `channels` with the ID, settings, revision, measurements, and stream format of each independently added channel. Measurements are `null` when unavailable. This state also appears as `listen` in `/api/sweep`. |
+| POST | `/api/listen` | Activate or change the primary channel. Send JSON `null` to stop the primary, or `{"stop":"full"}` to stop all channels and resume the full sweep. Returns the listening state and `survey_focus`. |
 | GET | `/api/listen/audio` | Stream framed signed 16-bit little-endian PCM at 48 kHz. The `X-Audio-Channels` response header is `1` for mono or `2` for interleaved left/right stereo. Requires an active audio mode. |
-| GET | `/api/listen/iq` | Stream framed complex float32, interleaved little-endian I then Q at 48 kS/s. Requires active IQ mode. |
+| GET | `/api/listen/iq` | Stream framed complex float32, interleaved little-endian I then Q. Requires active IQ or Wide IQ mode. `X-IQ-Rate-Hz` is 48000 or 480000. |
+| POST | `/api/listen/channels` | Add a channel. Send the same settings object as for the primary channel. |
+| POST | `/api/listen/channels/{id}` | Update or stop one added channel with `{"settings":{…},"revision":123}`. Use `"settings":null` to stop it. |
+| GET | `/api/listen/channels/{id}/audio`, `/api/listen/channels/{id}/iq` | Stream the added channel in the same format as the primary stream. |
 | GET | `/api/listen/acars` | Returns `{"messages": [...]}` with up to 100 VHF ACARS blocks, newest first. |
 | GET | `/api/listen/paging` | Returns `{"messages": [...]}` with up to 100 decoded pager messages, newest first. |
 | GET | `/api/listen/telemetry` | Returns `{"messages": [...]}` with up to 100 CRC-validated VHF telemetry packets, newest first. |
+| GET | `/api/listen/vhf-qpsk` | Returns `{"messages": [...]}` with up to 100 recovered VHF QPSK frames, newest first. |
+| POST | `/api/listen/orbit-peer` | Send the running Orbit channel's exact tune as `{"frequency_hz":154908200}`. Adds its observed peer or selects an existing Orbit channel covering it. Returns the listening state, `peer_channel_id` (`null` for the primary), and `survey_focus` covering both frequencies. Returns 409 if the peer is unknown or cannot fit the shared capture. |
+| GET | `/api/listen/vhf-qpsk.pcapng` | Download recent Orbit radio packets, recovered Ethernet and alternate-sync observations. Add `?live=1` to capture new records while Orbit LN decoding is active. |
+| POST | `/api/listen/orbit-capture` | Send `{"action":"start","revision":123,"orbit_generation":4}` using the current values from the listening state. Omitting `orbit_generation` is supported for older clients. Send `{"action":"stop"}` to finish recording or `{"action":"open"}` to open the latest saved capture on the receiver desktop. Returns the listening state. |
+| GET | `/api/listen/orbit-capture.pcapng` | Download the latest finalized on-demand capture. |
+| GET | `/api/listen/orbit-ln.lua` | Download the Lua definitions for the Orbit radio and PHY interfaces. |
 
 `frequency_hz` is an integer in 70 MHz–6 GHz. It marks the carrier edge for
-`usb` and `lsb` and the filter centre for `nfm`, `wfm`, `wfm_stereo`, `am`, `acars`, `pager`, `telemetry`, and `iq`.
+`usb` and `lsb` and the filter centre for `nfm`, `wfm`, `wfm_stereo`, `am`, `acars`, `pager`, `telemetry`, `vhf_qpsk`, `iq`, and `iq_wide`.
 `filter_hz` is an optional integer. Defaults are 2,700 Hz for USB and LSB,
-12,500 Hz for NFM, 200,000 Hz for WFM mono, 220,000 Hz for WFM Stereo, 10,000 Hz for AM and ACARS, 20,000 Hz for Pager and Telemetry, and 25,000 Hz for IQ.
+12,500 Hz for NFM and Orbit LN, 200,000 Hz for WFM mono, 220,000 Hz for WFM Stereo, 10,000 Hz for AM and ACARS, 20,000 Hz for Pager and Telemetry, 25,000 Hz for IQ, and 320,000 Hz for Wide IQ.
 `squelch_dbfs` is an integer from −140 to 0 or `null` for off. FM audio accepts
 `deemphasis_us` of 50 (default) or 75. An acknowledged `revision` is applied
 when it matches `applied_revision`. Errors use `{"error":"…"}`.
+
+Channels may use different demodulators, including on the same frequency.
+They share one receiver capture. A new or changed passband outside the current
+continuous capture, or a stale edit revision, returns 409. A missing channel
+returns 404. Missing decoder dependencies return 503. ACARS, pager, telemetry,
+and Orbit logs include records from all running channels of that mode.
+
+**Air Band Monitor** uses `mode: "air_band_monitor"` and `frequency_hz: 127487500`.
+Its fixed `filter_hz` is 19025000, spanning 117.975–137 MHz. Starting the
+channel sets survey focus to that range and keeps acquisition there while the
+user pans or zooms. The channel has no live audio stream. Its detected AM
+clips remain available from `GET /api/band-monitor` and
+`GET /api/band-monitor/audio/{id}.wav` after the channel stops.
 
 Each frame starts with a little-endian unsigned 32-bit epoch, sequence, and
 sample count, in that order. An audio sample frame uses two bytes in mono or
@@ -204,6 +226,157 @@ Each packet contains `id`, UTC `received_at`, tuned `frequency_hz`, a 24-bit
 as space-separated `raw_hex`. `telemetry_revision` increments for each
 accepted packet. The log resets on receiver restart.
 
+VHF QPSK mode accepts 10 ksymbol/s bursts with the CML 4-QAM sync word
+`11D12212122E`, the observed pilot pattern, and the header code. GE MDS Orbit
+9.6.4 uses this word in the default CML profile of `lib/firmware/ln_nic.bin`.
+Its P3.0 value `181E` also matches the recovered 24-symbol preamble, which
+repeats the four Gray-mapped symbols in `1E`. Other CML-based radios can use
+the same sync word.
+[CML evaluation scripts](https://cmlmicro.com/products/data-modems/product/cmx7164-multi-mode-wireless-data-modem/) ·
+[GE MDS Orbit firmware](https://www.gevernova.com/electrification/node/24048)
+
+The decoder also recognizes a mirrored version of that sync followed by three
+verified pilot pairs at the observed phase. Those records expose
+`phy_variant: "alternate_sync"`, `id`, `received_at`, `frequency_hz`,
+`duration_ms`, `pilot_pairs` and `sync_correlation`. The pilot count includes
+additional pairs that match the observed phase and amplitude.
+The tracker can bridge one weak pair if the burst envelope agrees with the
+pilot span, both closing pairs are verified, and the burst ends with the
+observed `+I, −I` marker followed by a power drop. If present,
+`unverified_pilot_pair` is its one-based position. It is excluded from the
+verified count and from phase estimation. `end_marker_verified` is present
+when the marker is confirmed.
+`data_symbol_samples` gives the complex `[I, Q]` symbol estimates, in
+transmission order, from the first pilot pair to the last verified pair.
+There are 16 data positions per complete pilot interval. The estimates use the pilot
+phase convention and are scaled by the median pilot gain.
+When the 64-QAM trellis, length and MAC checksum verify, the observation
+also includes `modulation: "64-QAM"`, `host_descriptor`, `header_extra_bits`,
+`padding_symbols`, `host_payload_hex` and the decoded Orbit MAC fields.
+The first six data symbols carry a two-byte host descriptor and four extra
+bits, followed by terminated data blocks and padding to the pilot interval.
+When the closest trellis paths fail verification, the decoder can try the
+runner-up path in one body block of a strong 64-QAM burst. The recovered
+packet must pass the MAC CRC and parse as clear Orbit management with a
+matching address echo and a valid IPv4 list. A recovery exposes the
+one-based `body_recovered_block` in JSON and identifies it in the PCAPNG comment.
+After a complete alternate burst remains undecoded, the receiver can check
+its waveform against a CRC-verified ordinary AES-CCM packet received on the
+same carrier within 100 ms. Both independent gain fits must identify the
+same header, control and received CRC, and the body blocks must match the
+reference. A successful match emits a recovery with the original timestamp
+and `qam64_reference_sync_sample` identifying the later reception. The
+capture retains the original PHY record and writes the recovered MAC once.
+The channel moves that burst from the undecoded count to the verified
+64-QAM count when the match arrives.
+An alternate burst with a verified ending can include `constellation_fit`.
+This reports `modulation`, `rms_symbol_error_pct`, `grid_points`, and
+`trailing_equal_symbols` when the samples support an eight-by-eight QAM grid.
+The error is measured on odd positions after fitting on even positions.
+Equal final symbols remain in `data_symbol_samples`.
+
+Each `vhf_qpsk` channel decodes one Orbit LN frequency. Use the channel
+routes to add or change Orbit channels independently of other demodulators.
+Existing clients can still set the primary Orbit tune and its carrier list
+with `{"settings":{…},"additional_channels":[…],"revision":123}` on
+`/api/listen`. The legacy list accepts up to six Orbit channels including
+the primary. Its settings appear in `additional_channels`.
+
+`orbit_peers` lists the selected tunes whose filters contain a nominal
+carrier from the locally observed duplex pairs. At 154.6573, 154.7823,
+and 154.9073 MHz, the observed uplinks are 11 MHz lower. Each hint gives
+`tuned_frequency_hz`, `carrier_frequency_hz`, `peer_frequency_hz`,
+`role`, `peer_role`, `peer_configured`, and `evidence: "observed_exchange"`.
+CRC-verified frames with matching MAC direction include the pairing as
+`orbit_peer`, and PCAPNG comments name the observed peer. The frequency
+pairing comes from timed request and grant matches in shared-clock captures.
+
+Live decoder records include `sample_clock_start` and `sync_sample`. The
+latter is a sample index at 240 kS/s, relative to the start of a contiguous
+capture segment shared by all active Orbit channels.
+`received_at` adds that offset to an approximate UTC anchor measured at
+the receiver tap. A capture gap resets the segment. Use the sample offsets
+within one segment to compare bursts across carriers.
+
+Each frame with the original sync contains `id`, UTC `received_at`,
+`frequency_hz`, `symbol_count`, `duration_ms`, `marker_hex`, `header_hex`,
+`header_field`, `pilot_pairs`, `sync_correlation`, and `coded_body_hex`.
+In `header_field`, the first recovered bit is the low bit.
+`previous_frame_interval_ms`, when present, is the sample-clock interval from
+the previous accepted frame on the same uninterrupted channel. The optional
+`header_field_relation` marks the observed `repeated` pattern on short burst
+pairs near 30 ms and `low_bit_flipped` on 106-to-88-symbol pairs near 39 ms.
+`decoded_sections` contains hex values and their exact bit counts. The hex
+values represent integers with any partial nibble padded on the left.
+`body_block_bytes` gives the size of a body section in host bytes when the
+section layout is known and the body was recovered. The coded section length
+in nibbles is `ceil(8 × body_block_bytes / 3) + 2`. `host_descriptor` yields
+the `length_bytes`, `block_index`, and `block_bytes` when the decoded header
+agrees with the burst size. `host_payload_hex` contains the host packet in
+wire byte order, trimmed to `length_bytes`. `mac_crc_verified` checks the
+Orbit MAC CRC-8 over those bytes. A valid `orbit_mac` contains the frame type
+and control byte, with the link address, sequence, and retry fields where
+the frame type carries them. Addresses are hex in wire order.
+An access-point poll includes `poll_cycle_bit` for bit 6 of the control byte.
+The vendor scheduler can use this bit to indicate the phase of an alternating
+poll cycle.
+Four-byte MAC type 2 is a remote transmit request with a two-byte link
+address.
+For data, `direction` identifies packets with the reserved access-point
+address `FFFE` at the source or next hop.
+The observed `04`, `05`, and `45` data wrappers expose the AES-CCM protection mode and its
+five-byte big-endian `wrapper_counter`, `ciphertext_bytes`, and
+`authentication_tag_bytes`. The `05` and `45` wrappers expose `payload_compression`
+as `LZO`. The application bytes remain encrypted.
+The observed clear `02` wrapper exposes `aggregate_children` when the child
+length table accounts for the complete container. Each entry has `size_bytes`,
+`wrapper_type_hex`, and the same protection metadata when the child carries
+the observed AES-CCM wrapper. A validated clear child has an `ethernet` object
+with the same fields as a top-level `orbit_ethernet` record. PCAPNG includes
+the child's Ethernet bytes at its parent radio packet's timestamp.
+`orbit_ethernet` describes a validated plain or LZO-compressed Ethernet
+frame, including its source and destination MAC addresses. EAPOL-Key records
+include the version and body length. RSN Key descriptors expose the
+`descriptor_version`, `key_information_hex`, `key_length_bytes`, and the
+`key_ack`, `key_mic`, and `key_data_encrypted` flags. The 64-bit
+`replay_counter` is a decimal string so JavaScript consumers retain full
+precision. When the declared key data length matches the complete body,
+`key_data_bytes` contains the length. A clear PMKID element is identified by
+`key_data_element`.
+The decoder recognizes Orbit's observed message 4 form with flags `028A`
+and a populated MIC field. The `mic_populated` field describes the MIC
+bytes, and `key_mic` describes the on-wire flag.
+Plain 802.3 Orbit connection-management messages expose their protocol version,
+network name and message type, plus the advertised primary IPv4 address,
+security capabilities, device authentication mode, PSK mode and advertised
+ROHC context-pair count when present. When the complete optional list fits
+the frame, `network_ipv4_entries` contains each
+`{"vlan_id": number, "address": string}` pair.
+An IP information update with the complete AP time-reference extension contains
+`network_time_reference` with `unix_seconds` as a decimal string and
+`utc_offset_seconds` as a signed number.
+Remote device information (management subtype `09`) carries a length-prefixed
+Protobuf record. `network_device_information_bytes` reports the declared size.
+`network_device_information` includes the fields present in the record.
+The possible fields are `device_name`, `software_version`, `temperature`,
+`alarm_active`, `rssi`, `link_quality`, `snr`, and `modulation_code`.
+These values come from the sending radio. The numeric values use the units
+and codes sent on the wire.
+LZO decompression uses the receiver's `liblzo2` if available.
+`body_code_verified` reports whether the recovered body satisfies the coding
+and termination constraints. `body_corrected_symbols` is set to `1` when a
+single ambiguous body symbol was corrected to pass those checks.
+`coded_body_hex` preserves the received symbol decisions.
+`header_corrected_symbols` is set to `1` when a single weak header symbol
+is corrected. Such a record requires a unique terminated header codeword, a
+descriptor consistent with the burst length, and a CRC-verified body that
+decoded without symbol correction.
+`long_body` appears when a 106-symbol body also
+passes the observed fixed-bit, copy, and parity checks. Its `word_hex` and
+`flag` describe the intermediate trellis bits. `section_layout_known` indicates whether the
+observed burst length has a recognized section layout. `vhf_qpsk_revision`
+increments for each accepted frame, and the log resets on receiver restart.
+
 Both broadcast modes report `broadcast` telemetry in `/api/listen` and the
 `listen` object of `/api/sweep`. `stereo_locked` reports stereo audio lock,
 `pilot_detected` reports the narrow 19 kHz pilot detection, and
@@ -228,3 +401,107 @@ When RDS loses lock, `locked` becomes false and RadioText stays visible while
 the same broadcast channel is selected. Reacquiring the same message fills in
 its existing positions. A confirmed new message or station clears the field,
 as does retuning or stopping the channel. [ITU-R stereo FM](https://www.itu.int/rec/R-REC-BS.450-4-201910-I/en) · [ITU-R RDS](https://www.itu.int/rec/R-REC-BS.643-4-202212-I/en)
+
+### Wireshark captures
+
+The Channel panel groups Orbit activity by RF carrier. **CRC OK** counts all
+verified MAC frames. **Data** counts MAC type 4 frames within that total and
+**64-QAM** counts verified frames decoded with 64-QAM. **Undecoded** counts
+detected alternate-sync bursts without a verified MAC. Since the receiver
+counts detected bursts only, the undecoded count cannot measure overall packet
+loss. Changing an individual channel resets that channel's counters.
+
+**Packet capture** on any Orbit tab records all configured Orbit channels
+into one PCAPNG. Other tabs, the closed panel, and the closed browser leave
+recording active. Changing an Orbit tune or the Orbit channel list finalizes
+the recording. An included channel writes records while it receives eligible
+frames within the IQ capture. Files are saved in
+`${XDG_DATA_HOME:-$HOME/.local/share}/usrp-spectrum-analyser/captures`.
+The panel opens or downloads the latest saved file and links to the Lua
+definitions. **Open in Wireshark** launches Wireshark with that dissector on the
+receiver desktop. **Download PCAPNG** is available for other machines.
+The listening state reports activity in `orbit_activity` and capture status,
+filename and errors in `orbit_capture`. Each entry in `orbit_capture.channels`
+reports its RF frequency and the number of records written. The PCAPNG section
+comment lists configured frequencies. An accepted record can write multiple packet entries.
+
+For the separate recent-log export, use `/api/listen/vhf-qpsk.pcapng`.
+Both exports use the same interfaces. **GE MDS Orbit LN** (private link
+type USER0) carries CRC-verified MAC packets. **Recovered Orbit Ethernet**
+(standard Ethernet) shares its timestamp and Orbit record ID with the
+corresponding radio entry. **Orbit alternate sync** (private link type USER1)
+carries PHY observations. Its 15-byte header consists of a version byte,
+a 64-bit frequency in hertz, and three 16-bit fields for the duration in
+hundredths of a millisecond, verified pilot-pair count and sync correlation
+scaled by 1,000. Version `1` contains only the header. Version `2` appends
+`16 × (pilot_pairs − 1)` complex symbol estimates as consecutive float32
+`I, Q` pairs. Version `3` adds a uint16 before the sample data.
+Bit 15 marks a verified end marker. Bits 0–14 contain the one-based
+unverified pilot position, or zero. When that position is present,
+the record contains `16 × pilot_pairs` complex estimates. Otherwise
+it uses the version-2 sample count. When an alternate burst decodes to a
+verified MAC, exports include both interfaces using the same time and record ID.
+All multibyte fields use little-endian byte order. Timestamps reflect
+the detected sync, with the shared sample clock anchored approximately to UTC.
+Packet comments record the RF frequency, sync sample and, when available,
+sample-clock spacing from the previous accepted burst on that carrier.
+Use the clock start in the comments to distinguish uninterrupted segments.
+Alternate-packet comments include any constellation fit. In Wireshark,
+`frame.comment contains "64-QAM fit"` selects those packets.
+In a live stream, a long burst may finish decoding after a later short burst.
+Sort by timestamp to compare when their syncs occurred.
+
+For a six-carrier capture, run `python3 -m scripts.orbit_link_timing capture.pcapng`
+from the repository root. It checks all nine lower/upper combinations for
+requests and grants with the same link ID and clock start. It counts grants
+8–40 ms after a request, and counts subsequent remote data within 50 ms of
+the request separately.
+Pass several capture paths to aggregate matched exchanges. Duplicate decoded
+observations at the same frequency and sample on the same clock count once.
+
+Wireshark reads the Ethernet interface directly. Load the included Lua dissector
+to filter radio fields such as `orbit_ln.type`, `orbit_ln.address`,
+`orbit_ln.network_name`, and `orbit_ln.counter`. The dissector separates the ciphertext
+from its eight-byte authentication tag in the observed AES-CCM wrapper.
+Wrapper `0x44` exposes the normal AES-CCM status byte, packet counter,
+ciphertext and tag. Wrapper `0x06` also exposes the aggregate child count.
+Its length table and child payloads are encrypted together in the outer body.
+Management type `0x02` is a connection abort. `orbit_ln.management_link_id`
+exposes the link ID in the management header, including on recovered Ethernet.
+The packet list shows the Orbit management message name and the first three
+advertised VLAN/IPv4 pairs. The packet tree groups the complete advertisement
+by VLAN. Protected and aggregate data show their counters and child summaries.
+Radio data rows use the Orbit link IDs in the Source and Destination columns.
+Recovered Orbit management Ethernet rows use `Orbit Mgmt`, with the MAC
+addresses available as `orbit_ln.ethernet_source` and `orbit_ln.ethernet_destination`.
+Use `orbit_ln.type == 4 && orbit_ln.ipv4_vlan` to show radio frames with advertised
+VLANs without counting the recovered Ethernet copies.
+Use `orbit_ln.management_version == 0x0b && orbit_ln.ipv4_vlan` to show
+version-11 advertisements, including associated device and device information
+updates, on both the radio and recovered Ethernet interfaces.
+Use `orbit_ln.management_type == 9` for remote device information.
+Its fields include `orbit_ln.software_version` and `orbit_ln.device_rssi`.
+Use `orbit_phy` to show alternate-sync observations, and filter their fields
+with `orbit_phy.frequency_hz`, `orbit_phy.pilot_pairs`, and `orbit_phy.duration_ms`.
+`orbit_phy.data_symbol_count` and `orbit_phy.data_symbol_samples` select
+the symbol data. `orbit_phy.unverified_pilot_pair` selects the position
+of a bridged pilot pair, and `orbit_phy.end_marker` selects a verified end.
+
+For automatic loading on startup, copy or link `scripts/orbit-ln.lua` into
+Wireshark's Personal Lua Plugins folder, shown under **Help → About Wireshark →
+Folders**. On Linux this is normally `~/.local/lib/wireshark/plugins/`.
+Start a new Wireshark process after installing it. Wireshark can also load the
+dissector for one launch.
+
+```bash
+wireshark -X lua_script:scripts/orbit-ln.lua -r orbit-vhf.pcapng
+```
+
+Start Orbit LN decoding in the dashboard, then pipe the live endpoint into
+Wireshark. It starts at connection time and ends when you stop or change the
+decoded channel. The same endpoint can be saved to disk with `curl -o`.
+
+```bash
+curl --no-buffer --fail 'http://127.0.0.1:8000/api/listen/vhf-qpsk.pcapng?live=1' |
+  wireshark -X lua_script:scripts/orbit-ln.lua -k -i -
+```

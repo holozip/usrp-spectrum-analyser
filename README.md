@@ -68,25 +68,31 @@ Vivado is needed only to rebuild the image. To install a system-wide copy, run `
 
 Install SciPy alongside NumPy on the receiver. Rebuild the dashboard with `npm run build` and start the server with your usual options. Select **Channel** next to **Bookmarks** in the plot toolbar to open its side panel. Click the spectrum or waterfall to select a channel, or enter the frequency directly. The shaded passband shows the filter width and sideband.
 
+- Use **Add channel** to pick a frequency, demodulator, and filter, then select **Start channel**. Each running channel has its own tab and a matching frequency marker on the spectrum and waterfall. Drag a marker or use Left and Right on the focused marker to retune that channel. The Air Band Monitor marker selects its tab and marks its fixed centre frequency. Audio and IQ channels have their own playback or stream controls, and decoded messages appear together in **Output**.
 - Choose USB, LSB, NFM, WFM, WFM Stereo, or AM and select **Listen**. Choose **IQ** for a channel-filtered complex sample stream and copy its URL from the panel. Settings apply as you change them while the channel is active.
+- Choose **Wide IQ** to stream a 320 kHz passband at 480 kS/s. For simultaneous Orbit analysis, centre it on **154.7823 MHz** to capture all three carriers on one sample clock.
 - Choose **ACARS** and select **Start ACARS decoding** for the 2,400 bit/s VHF aircraft data link. The receiver keeps the latest 100 checksum-verified radio blocks in memory until it restarts. The dashboard joins matching downlink blocks and passes complete payloads to the pinned [Airframes decoder](https://github.com/holozip/acars-decoder-typescript/tree/master). Select **Open ACARS output** to browse messages.
 - Choose **Pager · POCSAG / FLEX**, enter the paging carrier frequency, and select **Start pager decoding**. One tuned channel detects POCSAG at 512, 1200, and 2400 baud and FLEX. Select **Open pager output** to browse the latest 100 pages held in memory. Run `make paging-setup` with a C compiler and CMake to build [multimon-ng 1.6.1](https://github.com/EliasOenal/multimon-ng/releases/tag/1.6.1) locally, then restart the receiver. The receiver can also use multimon-ng 1.6.1 or later from `PATH`.
 - Choose **Telemetry · VHF pulse packets**, enter **153.100 MHz**, leave the filter at **20 kHz**, and select **Start telemetry decoding**. Select **Open telemetry output** to see the transmitter ID, likely pulse count, and raw bytes of each CRC-verified packet.
-- All channel modes use the existing continuous capture. Starting, stopping, changing mode, and selecting an in-band channel leave the radio tuning and sample rate in place. Zoom in from a swept view before starting a channel. The entire passband must fit in the captured IQ.
+- Choose **Orbit LN · VHF QPSK / 64-QAM** for each Orbit carrier. All Orbit channels share the same sample clock in the PCAPNG. Install `liblzo2` on the receiver to decode LZO-compressed Ethernet frames.
+- The Orbit tab shows **Observed uplink** on **154.6573**, **154.7823**, and **154.9073 MHz** and **Observed downlink** on their respective peers **143.6573**, **143.7823**, and **143.9073 MHz**. Use **Add uplink channel** or **Add downlink channel** to tune the peer and expand the shared view if needed.
+- On any **Orbit LN** tab, **Packet capture** records all configured Orbit channels into one PCAPNG and shows the number of records written per frequency. Use **Open in Wireshark** or download the PCAPNG and the [Wireshark definitions](scripts/orbit-ln.lua).
+- Choose **Air Band Monitor** to start a **19.025 MHz** channel spanning **117.975–137 MHz**. It tunes the receiver to cover the civil VHF airband and records detected AM transmissions as individual clips. Find autoplay, timeline controls, and **Open airband output** under **Channel**.
+- For narrow channels and IQ streams, zoom from a swept view before listening. All passbands must fit in the same continuous capture to receive at the same time. **Full spectrum** stops all channels and resumes the sweep.
 - Broadcast FM has a 15 kHz audio passband and 50 or 75 µs de-emphasis. **WFM Stereo** locks to the stereo pilot and blends toward mono if the pilot fades. Both broadcast modes display the RDS station name, programme ID, and RadioText when received.
 - The active channel panel shows power across the channel filter in dBFS and estimated SNR in dB using nearby noise. Leave squelch blank for continuous audio, or enter a threshold in dBFS. Play, pause, and volume apply to the current tab. **Freeze trace** pauses the display while audio continues.
-- **Tune** on a bookmark recalls its survey view and selects the channel. If a channel is already active, it retunes to the bookmark. **Listen** starts the bookmarked channel from the running capture when its passband fits.
+- **+ Channel** opens a channel with the bookmark's frequency, demodulator, and filter. The receiver adjusts the shared IQ capture when needed to cover the bookmark and the running channels.
 
-One active channel is shared between connected tabs. In `--demo`, zoom to a 2 MHz or narrower view around **98.600 MHz** to try stereo and RDS, **98.100 MHz** for WFM mono, or **433.920 MHz** for NFM. [Channel API and stream formats](docs/api.md#channel-receiver)
+The active channel selection is shared between connected tabs. In `--demo`, zoom to a 2 MHz or narrower view around **98.600 MHz** to try stereo and RDS, **98.100 MHz** for WFM mono, or **433.920 MHz** for NFM. [Channel API and stream formats](docs/api.md#channel-receiver)
 
 ## Browse receiver output
 
-Select **Output** to open the log alongside the spectrum. On narrow screens, it appears below the plots. Search across pager messages, ACARS messages, telemetry packets, and Band Monitor recordings, or select a type to narrow the results. The log uses UTC and has a time-range filter. Select a row to read it below the log.
+Select **Output** to open the log alongside the spectrum. On narrow screens, it appears below the plots. Search across pager messages, ACARS messages, telemetry packets, and Air Band Monitor recordings, or select a type to narrow the results. The log uses UTC and has a time-range filter. Select a row to read it below the log.
 
-The sidebar tabs switch between **Output**, **Channel**, **Band Monitor**, and **Bookmarks**. Use Left and Right Arrow to switch tabs from the keyboard. On wider screens, drag the divider to resize the sidebar, or focus it and press Left or Right Arrow. The dashboard remembers the width in this browser.
+The sidebar tabs switch between **Output**, **Channel**, and **Bookmarks**. Use Left and Right Arrow to switch tabs from the keyboard. On wider screens, drag the divider to resize the sidebar, or focus it and press Left or Right Arrow. The dashboard remembers the width in this browser.
 
 - Pager search includes message text and capcode. Tone-only pages are hidden by default. Enable **Show tone-only pages** in **All** or **Pager** to include them. ACARS search includes flight, registration, and decoded fields. In ACARS, you can group by aircraft and expand **Raw text** for received blocks and retries.
-- To replay an airband recording, select it and choose **Play recording**. Use the player below the workspace to seek or pause. The reading pane shows the machine transcript and its status when available. The **Band Monitor** panel has the capture, autoplay, and clear controls.
+- To replay an airband recording, select it and choose **Play recording**. Use the player below the workspace to seek or pause. The reading pane shows the machine transcript and its status when available.
 - **Pause updates** holds the list while reception continues. Select **Show new items** or **Resume updates** to catch up. The receiver keeps only its recent in-memory buffers, which reset when it restarts.
 
 ## Signal bookmarks
@@ -99,11 +105,11 @@ entry remains available in the **Bookmarks** panel; Escape cancels selection
 and restores ordinary chart gestures.
 
 Each bookmark shows its title, frequency, bandwidth, modulation and tag,
-with **Tune**, **Listen** (when available), **Edit** and **Delete** actions.
-Tune uses the saved bandwidth to show the signal with surrounding context.
-It also opens Channel with the bookmarked frequency, a supported demodulator
-and a compatible filter width. When playback is off, Tune prepares the channel
-for **Listen**. Selecting, saving or editing leaves the receiver tuned as it was.
+with **+ Channel**, **Edit** and **Delete** actions.
+**+ Channel** starts the saved signal in its own tab or opens its existing tab.
+If the signal is outside the current capture, the receiver adjusts the view
+to include it and the running channels. A single bookmark flag on the plot
+also opens the bookmark's channel.
 
 While the panel is open, visible bookmarked frequencies are flagged on the
 spectrum. Flags follow the displayed trace and are arranged to avoid label
@@ -174,6 +180,7 @@ Set `SPECTRUM_BROWSER_PATH` when running the browser tests to use a compatible l
 - [ChannelPanel.jsx](src/spectrum/frontend/src/ChannelPanel.jsx) renders the tuning controls and channel output, with stereo and RDS readings in [BroadcastDetails.jsx](src/spectrum/frontend/src/BroadcastDetails.jsx). [useChannelReceiver.js](src/spectrum/frontend/src/useChannelReceiver.js) manages channel edits and audio playback. [channelSettings.js](src/spectrum/frontend/src/channelSettings.js) defines the mode presets, converts form values and checks whether the channel fits the capture.
 - Add a capture tool in [SpectrumPanel.jsx](src/spectrum/frontend/src/SpectrumPanel.jsx) or a receiver setting in [ReceiverControls.jsx](src/spectrum/frontend/src/ReceiverControls.jsx), where gain and averaging drafts are kept. Edit [dashboard.css](src/spectrum/frontend/src/dashboard.css) for layout and controls, or the chart renderers for colors and axes inside canvas.
 - [backend/server.py](src/spectrum/backend/server.py) configures and starts the receiver service. Make API changes in [receiverApi.js](src/spectrum/frontend/src/receiverApi.js) and the corresponding handlers in [dashboard_http.py](src/spectrum/backend/dashboard_http.py). [sweep.py](src/spectrum/backend/sweep.py) runs acquisition and publishes frames using the capture geometry in [sweep_plan.py](src/spectrum/backend/sweep_plan.py) and the live or demo capture in [receiver.py](src/spectrum/backend/receiver.py).
+- [demodulation.py](src/spectrum/backend/demodulation.py) is the receiver’s entry point for streaming channel DSP. [demodulators/](src/spectrum/backend/demodulators) contains shared filters and individual demodulation modes, with separate packages for Orbit LN and broadcast FM RDS decoding.
 
 For example, scrolling in the waterfall updates the visible band immediately. [useFocusRequest.js](src/spectrum/frontend/src/useFocusRequest.js) waits for the wheel gesture to settle and posts the new band. When polling receives a matching capture, React updates the trace and the waterfall adds a row. On reload, the initial range comes from the Python receiver's current focus. The dashboard stores the sidebar width in the browser.
 

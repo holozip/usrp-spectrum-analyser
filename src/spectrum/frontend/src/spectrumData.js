@@ -2,7 +2,9 @@ export const FULL_RANGE = [70e6, 6e9];
 export const LEFT_MARGIN = 58;
 export const RIGHT_MARGIN = 20;
 export const DEFAULT_POWER = {low: -120, span: 120};
-export const AIRBAND_TITLE = 'Civil VHF Airband';
+export const AIRBAND_TITLE = 'Air Band Monitor';
+export const AIRBAND_MODE = 'air_band_monitor';
+export const AIRBAND_RANGE = [117_975_000, 137_000_000];
 
 const DISPLAY_BINS = 4096;
 const BINS_PER_OVERVIEW = 384;
@@ -17,10 +19,18 @@ export function channelEdges({frequency_hz: frequency, filter_hz: width, mode}) 
   return [frequency - width / 2, frequency + width / 2];
 }
 
-export function channelPassband(channel, low, high) {
-  if (!channel || !Number.isFinite(channel.frequency_hz) || !(channel.filter_hz > 0)) return null;
-  const [start, end] = channelEdges(channel);
-  return visibleFrequencyRange(start, end, low, high);
+export function channelPassbands(channels, low, high) {
+  const visibleBands = new Map();
+  for (const channel of channels) {
+    if (!Number.isFinite(channel.frequency_hz) || !(channel.filter_hz > 0)) continue;
+    const [start, end] = channelEdges(channel);
+    const visible = visibleFrequencyRange(start, end, low, high);
+    if (visible) {
+      const band = [...visible, (channel.frequency_hz - low) / (high - low)];
+      visibleBands.set(band.join(':'), band);
+    }
+  }
+  return [...visibleBands.values()];
 }
 
 export function visibleFrequencyRange(start, end, low, high) {

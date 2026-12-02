@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
-  constrainRange, decodeDetail, FULL_RANGE, keepImageSet, selectSpectrumData, spectrumReadout,
+  channelEdges, channelPassbands, constrainRange, decodeDetail, FULL_RANGE, keepImageSet, selectSpectrumData, spectrumReadout,
 } from '../src/spectrumData.js';
 
 function packet(...traces) {
@@ -17,6 +17,18 @@ test('focus stays inside the receiver band and respects the minimum span', () =>
   assert.equal(constrainRange(low - 1e6, high + 1e6, 32_000), null);
   assert.deepEqual(constrainRange(low - 1e6, low + 1e6, 32_000), [low, low + 2e6]);
   assert.deepEqual(constrainRange(high - 2, high - 1, 32_000), [high - 32_000, high]);
+});
+
+test('each tuned Orbit frequency draws its own passband', () => {
+  const frequencies = [143_657_300, 143_782_300, 143_907_300, 154_657_300, 154_782_300, 154_907_300];
+  const settings = frequencies.map(frequency_hz => ({mode: 'vhf_qpsk', frequency_hz, filter_hz: 12_500}));
+  assert.deepEqual(channelEdges(settings[4]), [154_776_050, 154_788_550]);
+  const low = 143_400_000;
+  const high = 155_200_000;
+  const bands = channelPassbands(settings, low, high);
+  assert.deepEqual(bands.map(([, , center]) => Math.round(low + center * (high - low))), frequencies);
+  for (const [start, end] of bands) assert.equal(Math.round((end - start) * (high - low)), 12_500);
+  assert.equal(channelPassbands(settings, 154_600_000, 154_980_000).length, 3);
 });
 
 test('a completed image set preserves all four sources and each raw peak trace', () => {

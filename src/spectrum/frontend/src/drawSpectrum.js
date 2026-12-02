@@ -1,4 +1,4 @@
-import {channelPassband, frequencyLabel, LEFT_MARGIN, RIGHT_MARGIN} from './spectrumData.js';
+import {channelPassbands, frequencyLabel, LEFT_MARGIN, RIGHT_MARGIN} from './spectrumData.js';
 
 function drawLine(context, x1, y1, x2, y2, color) {
   context.strokeStyle = color;
@@ -71,11 +71,9 @@ export function drawSpectrum(canvas, layout, data, view, power, cursor, selectio
     context.restore();
   }
 
-  const passband = channelPassband(channel, low, high);
-  if (passband) {
-    const start = x(passband[0]);
-    const end = x(passband[1]);
-    const center = (channel.frequency_hz - low) / span;
+  for (const [left, right, center] of channelPassbands(channel, low, high)) {
+    const start = x(left);
+    const end = x(right);
     context.fillStyle = '#87aaff33';
     context.fillRect(start, top, end - start, plotHeight);
     if (center >= 0 && center <= 1) drawLine(context, x(center), top, x(center), bottom, '#a9bcff');

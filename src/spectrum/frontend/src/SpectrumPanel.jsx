@@ -14,15 +14,13 @@ function SidebarToggle({name, label, icon, control}) {
   </button>;
 }
 
-function CaptureTools({toolsRef, peakHold, setPeakHold, rejected, frozen, toggleFreeze, image, bookmarkTools, channelTools, bandTools}) {
+function CaptureTools({toolsRef, peakHold, setPeakHold, rejected, frozen, toggleFreeze, image, bookmarkTools, channelTools}) {
   return (
     <div className="capture-tools" id="capture-tools" ref={toolsRef} role="group" aria-label="Capture tools">
       <div className="sidebar-tools" role="group" aria-label="Side panels">
         <SidebarToggle name="bookmarks" label="Bookmarks" icon="M6 21V3h13l-3 5 3 5H6" control={bookmarkTools} />
         {channelTools && <SidebarToggle name="channel" label="Channel" control={channelTools}
           icon="M8 4H5v16h3m8-16h3v16h-3m-4-13v10" />}
-        {bandTools && <SidebarToggle name="band-monitor" label="Band Monitor" control={bandTools}
-          icon="M3 18h18M5 14v-4m4 4V5m5 9V8m5 6v-3" />}
       </div>
       <button type="button" onClick={bookmarkTools.select}>Bookmark signal</button>
       <button
@@ -54,7 +52,7 @@ function CaptureTools({toolsRef, peakHold, setPeakHold, rejected, frozen, toggle
 
 export function SpectrumPanel({
   latest, shown, view, frozen, toggleFreeze, status, previewRange, commitRange, cancelFocusDelay, image,
-  bookmarks, bookmarkTools, bookmarkActions, bookmarkSelection, channel, channelTools, bandMonitor, bandTools,
+  bookmarks, bookmarkTools, bookmarkActions, bookmarkSelection, channel, channelTools, bandMonitor,
   bandTimeline, playingBandClip, replayBandClip,
 }) {
   const panel = useRef(null);
@@ -63,7 +61,7 @@ export function SpectrumPanel({
   const [share, setShare] = useState(null);
   const [peakHold, setPeakHold] = useState(true);
   const [source, setSource] = useState('rejected');
-  const passband = channel?.channel;
+  const channels = channel?.channels ?? [];
   const gestures = useFrequencyGestures({view, shown, fixedSpans: latest?.fixed_tuning_spans_hz,
     previewRange, commitRange, cancelFocusDelay, tuneAt: channel?.tuneAt});
   const waitingForImage = !shown?.imageSet && !frozen && !shown?.continuous && image.enabled;
@@ -107,17 +105,17 @@ export function SpectrumPanel({
         <CaptureTools
           toolsRef={tools} peakHold={peakHold} setPeakHold={setPeakHold} rejected={data.rejected}
           frozen={frozen} toggleFreeze={toggleFreeze} image={{...image, toggle: toggleImage}} bookmarkTools={bookmarkTools}
-          channelTools={channelTools} bandTools={bandTools}
+          channelTools={channelTools}
         />
         <SpectrumPlot toolsRef={tools} data={data} view={view} gestures={gestures}
           bookmarks={bookmarks} bookmarkActions={bookmarkActions} bookmarkSelection={bookmarkSelection}
-          channel={passband} monitored={monitored} bandTimeline={bandTimeline}
+          channel={channels} tuning={bookmarkSelection ? null : channel} monitored={monitored} bandTimeline={bandTimeline}
           activeBandFrequencies={bandMonitor?.active_frequencies_hz} playingBandClip={playingBandClip}
           replayBandClip={replayBandClip} />
       </div>
       <PanelDivider panel={panel} plotWindow={plotWindow} setShare={setShare} />
       <Waterfall shown={shown} data={data} view={view} frozen={frozen} gestures={gestures}
-        channel={passband} monitored={monitored} />
+        channel={channels} tuning={bookmarkSelection ? null : channel} monitored={monitored} />
     </section>
   );
 }

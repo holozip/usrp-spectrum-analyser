@@ -215,6 +215,150 @@ test('ACARS shows new messages and keeps the log visible after stopping', async 
   }
 });
 
+test('Wide IQ opens a 480 kS/s stream with the advertised passband', async ({page, request}) => {
+  await stopReceiver(request);
+  try {
+    expect((await request.post('/api/focus', {data: [154000000, 155000000]})).ok()).toBe(true);
+    await page.goto('/');
+    await page.getByRole('button', {name: 'Channel', exact: true}).click();
+    const panel = page.getByRole('complementary', {name: 'Channel controls'});
+    await panel.getByLabel('Frequency (MHz)').fill('154.7823');
+    await panel.getByLabel('Demodulator').selectOption('iq_wide');
+    await expect(panel.getByLabel('Filter (kHz)')).toHaveValue('320');
+    await panel.getByRole('button', {name: 'Start IQ stream'}).click();
+    await expect(panel.getByRole('status')).toHaveText('Streaming IQ');
+    await expect(panel.getByText('480 kS/s · complex float32', {exact: true})).toBeVisible();
+    expect(await page.evaluate(async () => {
+      const controller = new AbortController();
+      try {
+        const response = await fetch('/api/listen/iq', {signal: controller.signal});
+        return response.headers.get('X-IQ-Rate-Hz');
+      } finally {
+        controller.abort();
+      }
+    })).toBe('480000');
+  } finally {
+    await stopReceiver(request);
+  }
+});
+
+test('additional channels run different demodulators and can be stopped independently', async ({page, request}) => {
+  await stopReceiver(request);
+  const focus = [97800000, 99000000];
+  const listen = async () => (await (await request.get('/api/listen')).json());
+  try {
+    expect((await request.post('/api/focus', {data: focus})).ok()).toBe(true);
+    await expect.poll(async () => (await listen()).capture?.focus).toEqual(focus);
+    expect((await request.post('/api/listen', {data: {mode: 'wfm', frequency_hz: 98100000}})).ok()).toBe(true);
+    await page.goto('/');
+    const panel = page.getByRole('complementary', {name: 'Channel controls'});
+    for (const [mode, frequency] of [['wfm_stereo', '98.6'], ['iq', '98.6'], ['am', '98.25']]) {
+      await panel.getByRole('button', {name: 'Add channel', exact: true}).click();
+      const editor = panel.getByRole('form', {name: 'New channel'});
+      await editor.getByLabel('Demodulator').selectOption(mode);
+      await editor.getByLabel('Frequency (MHz)').fill(frequency);
+      await editor.getByRole('button', {name: 'Start channel'}).click();
+      await expect(editor).toHaveCount(0);
+    }
+    const tabs = panel.getByRole('tablist', {name: 'Tuned channels'});
+    await expect(tabs.getByRole('tab')).toHaveCount(4);
+    await expect(tabs.getByRole('tab', {name: /98\.25 MHz · AM/})).toHaveAttribute('aria-selected', 'true');
+    await expect.poll(async () => (await listen()).channels.filter(channel =>
+      channel.applied_revision === channel.revision && Number.isFinite(channel.power_dbfs)).length).toBe(3);
+    await expect(page.locator('.channel-waterfall-passband')).toHaveCount(4);
+
+    const stereoTab = tabs.getByRole('tab', {name: /WFM Stereo/});
+    await stereoTab.click();
+    const stereo = panel.getByRole('tabpanel', {name: /WFM Stereo/});
+    await stereo.getByRole('button', {name: 'Play channel audio'}).click();
+    await expect(stereo.getByText('Playing audio')).toBeVisible();
+    await stereoTab.press('ArrowRight');
+    const iqTab = tabs.getByRole('tab', {name: /MHz · IQ/});
+    await expect(iqTab).toBeFocused();
+    const iq = panel.getByRole('tabpanel', {name: /MHz · IQ/});
+    await expect(iq.getByRole('button', {name: 'Save channel'})).toHaveCount(0);
+    await iq.getByLabel('Filter (kHz)').fill('27');
+    await expect.poll(async () => (await listen()).channels[1].settings.filter_hz).toBe(27000);
+    const url = await iq.getByLabel('IQ stream URL').inputValue();
+    expect(await page.evaluate(async path => {
+      const response = await fetch(path);
+      const reader = response.body.getReader();
+      try {
+        const {value} = await reader.read();
+        return [response.headers.get('X-IQ-Rate-Hz'), value.byteLength > 12];
+      } finally {
+        await reader.cancel();
+      }
+    }, url)).toEqual(['48000', true]);
+
+    const spectrumMarkers = page.getByRole('group', {name: 'Spectrum channel markers'});
+    const waterfallMarkers = page.getByRole('group', {name: 'Waterfall channel markers'});
+    await expect(spectrumMarkers.getByRole('button')).toHaveCount(4);
+    await expect(waterfallMarkers.getByRole('button')).toHaveCount(4);
+    const iqMarker = spectrumMarkers.getByRole('button', {name: 'Tune 98.6 MHz · IQ'});
+    const stereoMarker = spectrumMarkers.getByRole('button', {name: 'Tune 98.6 MHz · WFM Stereo'});
+    expect((await iqMarker.boundingBox()).y).not.toBe((await stereoMarker.boundingBox()).y);
+    await stereoMarker.click();
+    await expect(stereoTab).toHaveAttribute('aria-selected', 'true');
+    await iqMarker.press('ArrowRight');
+    await expect(iqTab).toHaveAttribute('aria-selected', 'true');
+    await expect.poll(async () => (await listen()).channels[1].settings.frequency_hz).toBe(98600100);
+
+    const amMarker = waterfallMarkers.getByRole('button', {name: 'Tune 98.25 MHz · AM'});
+    const markerBox = await amMarker.boundingBox();
+    const waterfall = await waterfallMarkers.boundingBox();
+    const x = markerBox.x + markerBox.width / 2;
+    const y = markerBox.y + markerBox.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + waterfall.width / 12, y, {steps: 6});
+    await page.mouse.up();
+    await expect.poll(async () => (await listen()).channels[2].settings.frequency_hz / 1e6).toBeCloseTo(98.35, 2);
+    await expect(tabs.getByRole('tab', {name: /MHz · AM/})).toHaveAttribute('aria-selected', 'true');
+    expect((await listen()).channels.slice(0, 2).map(channel => channel.settings.frequency_hz)).toEqual([98600000, 98600100]);
+    expect((await listen()).settings.frequency_hz).toBe(98100000);
+
+    const before = await listen();
+    const amTab = tabs.getByRole('tab', {name: /MHz · AM/});
+    await tabs.getByRole('button', {name: 'Stop and close 98.1 MHz · WFM', exact: true}).click();
+    await expect.poll(async () => (await listen()).settings).toBe(null);
+    await expect(tabs.getByRole('tab', {name: '98.1 MHz · WFM', exact: true})).toHaveCount(0);
+    await expect(amTab).toHaveAttribute('aria-selected', 'true');
+
+    await stereoTab.click();
+    const closeStereo = tabs.getByRole('button', {name: 'Stop and close 98.6 MHz · WFM Stereo', exact: true});
+    await page.route('**/api/listen/channels/' + before.channels[0].id, route => route.fulfill({
+      status: 409, json: {error: 'The channel changed. Try again.'},
+    }), {times: 1});
+    await closeStereo.click();
+    await expect(panel.getByRole('alert')).toHaveText('The channel changed. Try again.');
+    await expect(stereoTab).toHaveAttribute('aria-selected', 'true');
+    expect((await listen()).channels).toHaveLength(3);
+    await closeStereo.click();
+    await expect(tabs.getByRole('tab')).toHaveCount(2);
+    await expect(iqTab).toBeFocused();
+    const after = await listen();
+    expect(after.channels.map(channel => [channel.id, channel.audio_epoch, channel.revision]))
+      .toEqual(before.channels.slice(1).map(channel => [channel.id, channel.audio_epoch, channel.revision]));
+
+    await panel.getByRole('button', {name: 'Add channel', exact: true}).click();
+    await tabs.getByRole('button', {name: 'Discard New channel', exact: true}).click();
+    await expect(tabs.getByRole('tab', {name: 'New channel', exact: true})).toHaveCount(0);
+    await expect(iqTab).toBeFocused();
+    expect((await listen()).channels).toHaveLength(2);
+
+    await iqTab.press('Delete');
+    await expect(iqTab).toHaveCount(0);
+    await expect(amTab).toBeFocused();
+    await expect.poll(async () => (await listen()).channels.map(channel => channel.id)).toEqual([after.channels[1].id]);
+    await tabs.getByRole('button', {name: /Stop and close .* MHz · AM/}).click();
+    await expect(tabs.getByRole('tab', {name: 'Tune channel'})).toBeFocused();
+    expect((await listen()).channels).toHaveLength(0);
+  } finally {
+    await stopReceiver(request);
+  }
+});
+
 test('channel selection and demodulation reuse the running IQ capture', async ({page, request}) => {
   await stopReceiver(request);
   const initial = {mode: 'wfm', frequency_hz: 98100000};
@@ -275,7 +419,7 @@ test('channel selection and demodulation reuse the running IQ capture', async ({
     const spectrum = page.locator('#plot');
     const surveyLabel = await spectrum.getAttribute('aria-label');
     await expect(panel.getByLabel('Frequency (MHz)')).toHaveValue('98.4');
-    await expect(panel.getByLabel('Demodulator').locator('option')).toHaveCount(10);
+    await expect(panel.getByLabel('Demodulator').locator('option')).toHaveCount(13);
     const plot = await spectrum.boundingBox();
     expect((await panel.boundingBox()).x).toBeGreaterThanOrEqual(plot.x + plot.width);
     await page.mouse.click(plot.x + 58 + (plot.width - 78) * 0.25, plot.y + plot.height / 2);

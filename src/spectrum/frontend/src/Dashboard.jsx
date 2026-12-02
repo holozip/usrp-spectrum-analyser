@@ -3,16 +3,15 @@ import {BookmarkPanel} from './BookmarkPanel.jsx';
 import {antennaLabel, ReceiverControls} from './ReceiverControls.jsx';
 import {useReceiverSetting} from './useReceiverSetting.js';
 import {SpectrumPanel} from './SpectrumPanel.jsx';
-import {FULL_RANGE, sameRange} from './spectrumData.js';
+import {AIRBAND_MODE, channelEdges, constrainRange, FULL_RANGE, sameRange} from './spectrumData.js';
 import {useFocusRequest} from './useFocusRequest.js';
 import {useSweep} from './useSweep.js';
 import {useBookmarks} from './useBookmarks.js';
 import {observeBookmarkNavigation} from './bookmarkNavigation.js';
 import {newBookmarkDraft} from './bookmarkSelection.js';
 import {ChannelPanel} from './ChannelPanel.jsx';
-import {BandMonitorPanel} from './BandMonitorPanel.jsx';
-import {bookmarkChannelSetting} from './channelSettings.js';
-import {writeBandMonitor} from './receiverApi.js';
+import {bookmarkChannelSetting, channelTabId, fitsCapture, PRIMARY_CHANNEL_TAB, validSettings} from './channelSettings.js';
+import {fetchSweep} from './receiverApi.js';
 import {useChannelReceiver} from './useChannelReceiver.js';
 import {useBandPlayback} from './useBandPlayback.js';
 import {SidebarDivider, savedSidebarWidth} from './SidebarDivider.jsx';
@@ -71,7 +70,7 @@ function detailStatus({latest, shown, frozen, view}, antenna, gain, averages, im
   }
   if (gain.pendingValue !== null || (!latest.demo && latest.gain != null
       && latest.gain !== Math.trunc(latest.requested_gain))) return 'Applying RX gain…';
-  if (latest.number && !frozen && !latest.listen?.settings && !latest.band_monitor?.enabled
+  if (latest.number && !frozen && !latest.listen?.settings && !latest.listen?.channels?.length && !latest.band_monitor?.enabled
       && !sameRange(latest.capture_focus, view)) {
     return 'Updating frequency range…';
   }
@@ -85,6 +84,22 @@ function detailStatus({latest, shown, frozen, view}, antenna, gain, averages, im
   return captureDescription(shown, view) + image;
 }
 
+function bookmarkCaptureRange(bookmark, settings, sweep, running) {
+  if (sweep.band_monitor?.enabled) throw new Error('The bookmark is outside the Air Band Monitor capture');
+  const edges = [settings, ...running].map(channelEdges);
+  const low = Math.min(...edges.map(([start]) => start));
+  const high = Math.max(...edges.map(([, stop]) => stop));
+  const demoLimit = sweep.listen.orbit_peers?.some(peer => peer.peer_configured) ? 24e6 : 2e6;
+  const limit = sweep.demo ? demoLimit : Math.max(0, ...(sweep.fixed_tuning_spans_hz ?? []));
+  if (high - low > limit) throw new Error(running.length
+    ? 'The bookmark and running channels cannot fit in one IQ capture'
+    : 'The receiver cannot open a continuous IQ capture for this bookmark');
+  const span = Math.max(30e3, 3 * (bookmark.bandwidth_hz ?? 2e6 / 3), 3 * settings.filter_hz);
+  const margin = running.length ? 100e3 : Math.max(0, (span - (high - low)) / 2);
+  const padding = Math.min(margin, Math.floor((limit - (high - low)) / 2));
+  return constrainRange(low - padding, high + padding, 0);
+}
+
 export default function Dashboard() {
   // Before the first local gesture, use the focus the Python receiver reports on connection.
   const [localView, previewRange] = useState(undefined);
@@ -92,8 +107,9 @@ export default function Dashboard() {
   const {latest, shown, view, frozen, disconnected, toggleFreeze, confirmSetting} = sweep;
   const band = latest?.band_monitor;
   const bandPlayback = useBandPlayback(band?.revision, band?.archive_id);
-  const channel = useChannelReceiver(latest?.listen, confirmSetting, view, band?.enabled ? band.range_hz : latest?.focus);
   const focus = useFocusRequest();
+  const channel = useChannelReceiver(latest?.listen, confirmSetting, view, band?.enabled ? band.range_hz : latest?.focus,
+    band?.available, changeChannel, band?.archive_id);
   const [panelChoice, setPanelChoice] = useState(undefined);
   const [sidebarWidth, setSidebarWidth] = useState(savedSidebarWidth);
   const [bookmarksOpened, setBookmarksOpened] = useState(false);
@@ -103,14 +119,13 @@ export default function Dashboard() {
   const [bookmarkDraft, setBookmarkDraft] = useState(null);
   const [bookmarkBusy, setBookmarkBusy] = useState(false);
   const [bookmarkError, setBookmarkError] = useState(null);
-  const activeTab = panelChoice === undefined && channel.active ? 'channel' : panelChoice ?? null;
+  const activeTab = panelChoice === undefined && channel.hasActive ? 'channel' : panelChoice ?? null;
   const bookmarksVisible = Boolean(activeTab) && bookmarksOpened;
   const bookmarks = useBookmarks(bookmarksVisible);
   const navigationRevision = useRef(undefined);
   const localNavigation = useRef(0);
   const bookmarksToggle = useRef(null);
   const channelToggle = useRef(null);
-  const bandToggle = useRef(null);
   const outputToggle = useRef(null);
   const workspace = useRef(null);
   const sidebar = useRef(null);
@@ -137,6 +152,7 @@ export default function Dashboard() {
     const observed = observeBookmarkNavigation(navigationRevision.current, revision);
     navigationRevision.current = observed.revision;
     if (observed.recall) {
+      localNavigation.current++;
       cancelFocusDelay();
       previewRange(receiverFocus ?? null);
       selectRecalledChannel();
@@ -180,47 +196,76 @@ export default function Dashboard() {
     }
   }
 
-  async function configureBand(enabled) {
+  async function changeChannel(settings, configure) {
+    const airband = settings?.mode === AIRBAND_MODE;
+    const started = airband ? ++localNavigation.current : null;
+    if (airband) await focus.settle();
+    const result = await configure();
+    if (airband && result) {
+      confirmSetting('focus', result.survey_focus);
+      if (started === localNavigation.current) previewRange(result.survey_focus);
+    }
+    return result;
+  }
+
+  function startChannel(settings, playAudio = false) {
+    return changeChannel(settings, () => channel.configure(settings, playAudio));
+  }
+
+  function changeExtraChannel(settings, existing) {
+    return changeChannel(settings, () => channel.configureExtra(settings, existing));
+  }
+
+  function closeChannelTab(id) {
+    setPanelChoice(current => current === undefined ? 'channel' : current);
+    return channel.closeChannelTab(id);
+  }
+
+  async function openOrbitPeer(frequency) {
     const started = ++localNavigation.current;
     await focus.settle();
-    const result = await writeBandMonitor(enabled ? {preset: band.preset} : null);
-    confirmSetting('band_monitor', result);
-    confirmSetting('focus', result.survey_focus);
-    if (enabled && started === localNavigation.current) previewRange(result.survey_focus);
-  }
-
-  function listenToBookmark(bookmark) {
-    showPanel('channel');
-    void channel.configure(bookmarkChannelSetting(bookmark), true);
-  }
-
-  async function tuneBookmark(bookmark) {
-    channel.cancelEdits();
-    const started = localNavigation.current;
-    await focus.settle();
-    // A later local gesture wins, including at the receiver: do not send a
-    // superseded recall merely because an older focus request finally settled.
     if (started !== localNavigation.current) return;
-    const sentRevision = navigationRevision.current;
-    const span = view ? view[1] - view[0] : Infinity;
-    const result = await bookmarks.mutate('/' + encodeURIComponent(bookmark.id) + '/tune', 'POST',
-      bookmark.bandwidth_hz != null ? {} : {span_hz: span <= 56e6 ? span : 2e6});
-    // A newer observed recall can supersede this response, but a counter that
-    // reset while reconnecting must not make a successful new recall obsolete.
-    if (navigationRevision.current !== sentRevision && result.navigation_revision < navigationRevision.current) return;
-    navigationRevision.current = result.navigation_revision;
-    // Prevent an older sweep GET undoing this confirmed recall.
-    confirmSetting('navigation_revision', result.navigation_revision);
-    confirmSetting('focus', result.focus);
-    if (result.channel) confirmSetting('bookmark_channel', result.channel);
-    if (result.listen) confirmSetting('listen', result.listen);
-    if (started === localNavigation.current) {
-      previewRange(result.focus);
-      if (result.channel && result.listen?.available) {
-        channel.selectBookmark(result.channel, result.listen.revision);
-        showPanel('channel');
+    const result = await channel.configureOrbitPeer(frequency);
+    if (!result) return;
+    confirmSetting('focus', result.survey_focus);
+    if (started === localNavigation.current) previewRange(result.survey_focus);
+  }
+
+  async function addBookmarkChannel(bookmark) {
+    const settings = bookmarkChannelSetting(bookmark);
+    if (!validSettings(settings)) throw new Error('The bookmarked passband is outside the receiver range');
+    const started = ++localNavigation.current;
+    await focus.settle();
+    const sweep = await fetchSweep(AbortSignal.timeout(5000));
+    if (started !== localNavigation.current) return;
+    const state = sweep.listen;
+    const channels = [state, ...state.channels].filter(item => item.settings);
+    const sameChannel = tune => tune.frequency_hz === settings.frequency_hz && tune.mode === settings.mode;
+    const existing = channels.find(item => sameChannel(item.settings));
+    if (existing || state.additional_channels?.some(sameChannel)) {
+      confirmSetting('listen', state);
+      channel.selectBookmarkTab(existing?.id == null ? PRIMARY_CHANNEL_TAB : channelTabId(existing.id), bookmark.title);
+      showPanel('channel');
+      return;
+    }
+    const requested = sweep.band_monitor?.enabled ? sweep.band_monitor.range_hz : sweep.focus;
+    if (!sameRange(state.capture?.focus, requested) || !fitsCapture(settings, state.capture)) {
+      const running = [...channels.map(item => item.settings), ...(state.additional_channels ?? [])];
+      const range = bookmarkCaptureRange(bookmark, settings, sweep, running);
+      previewRange(range);
+      focus.request(range);
+      const deadline = performance.now() + 20000;
+      while (started === localNavigation.current) {
+        const current = await fetchSweep(AbortSignal.timeout(5000));
+        if (sameRange(current.listen.capture?.focus, range) && fitsCapture(settings, current.listen.capture)) break;
+        if (performance.now() >= deadline) throw new Error(current.error || 'The receiver is still waiting for the IQ capture');
+        await new Promise(resolve => setTimeout(resolve, 250));
       }
     }
+    if (started !== localNavigation.current) return;
+    const result = await changeExtraChannel(settings);
+    if (result) channel.selectBookmarkTab(channelTabId(result.channels.at(-1).id), bookmark.title);
+    showPanel('channel');
   }
 
   async function performBookmarkAction(action, errorMessage) {
@@ -258,7 +303,7 @@ export default function Dashboard() {
     }
     setPanelChoice(null);
     setBookmarksOpened(false);
-    const shortcuts = {bookmarks: bookmarksToggle, channel: channelToggle, 'band-monitor': bandToggle, output: outputToggle};
+    const shortcuts = {bookmarks: bookmarksToggle, channel: channelToggle, output: outputToggle};
     shortcuts[activeTab]?.current?.focus();
   }
 
@@ -283,17 +328,19 @@ export default function Dashboard() {
   } : null;
   const bookmarkActions = {
     inspect: ids => {setSelectedBookmarks(ids); showPanel('bookmarks');},
-    tune: bookmark => performBookmarkAction(() => tuneBookmark(bookmark), 'Could not tune to bookmark'),
+    addChannel: async bookmark => {
+      if (!await performBookmarkAction(() => addBookmarkChannel(bookmark), 'Could not add channel')) showPanel('bookmarks');
+    },
     remove: bookmark => performBookmarkAction(() => bookmarks.mutate('/' + encodeURIComponent(bookmark.id), 'DELETE'),
       'Could not delete bookmark'),
     busy: bookmarkBusy,
     error: bookmarkError,
-    tuneDisabled: bookmarkBusy || Boolean(bookmarkDraft?.saving) || channel.pending,
+    addChannelDisabled: bookmarkBusy || Boolean(bookmarkDraft?.saving) || channel.pending
+      || !channel.state?.available || !channel.state.channels,
   };
   const tabs = [
     {id: 'output', label: 'Output'},
     {id: 'channel', label: 'Channel', disabled: !channel.state?.available},
-    {id: 'band-monitor', label: 'Band Monitor', disabled: !band},
     {id: 'bookmarks', label: 'Bookmarks'},
   ];
 
@@ -301,8 +348,8 @@ export default function Dashboard() {
     <main>
       <ReceiverControls
         latest={latest} disconnected={disconnected} antenna={antenna} gain={gain} averages={averages}
-        canReset={!channel.pending && (channel.active || view !== null || Boolean(focus.error))}
-        resetRange={() => channel.active ? stopListening(true) : commitRange(null)}
+        canReset={!channel.pending && (channel.hasActive || view !== null || Boolean(focus.error))}
+        resetRange={() => channel.hasActive ? stopListening(true) : commitRange(null)}
         outputOpen={activeTab === 'output'} toggleOutput={() => togglePanel('output')} outputToggle={outputToggle}
       />
       <div ref={workspace} className={'spectrum-workspace' + (activeTab ? ' sidebar-open' : '')}
@@ -311,19 +358,26 @@ export default function Dashboard() {
         latest={latest} shown={shown} view={view} frozen={frozen} status={connectionStatus(latest, frozen, disconnected)}
         toggleFreeze={toggleFreeze} previewRange={previewRange} commitRange={commitRange}
         cancelFocusDelay={focus.cancelDelay} image={image}
-        channel={channel.active || activeTab === 'channel' ? channel : null}
+        channel={channel.hasActive || activeTab === 'channel' ? {...channel, selectTab: id => {
+          channel.selectTab(id);
+          if (activeTab !== 'channel') showPanel('channel', false);
+        }} : null}
         bandMonitor={disconnected ? null : band}
         bandTimeline={bandPlayback.timeline}
         playingBandClip={bandPlayback.playing}
         replayBandClip={clip => {
           bandPlayback.replay(clip);
-          showPanel('band-monitor');
+          const added = channel.state?.channels?.find(item => item.settings.mode === AIRBAND_MODE);
+          if (channel.state?.settings?.mode === AIRBAND_MODE || added) {
+            channel.selectTab(added ? channelTabId(added.id) : PRIMARY_CHANNEL_TAB);
+            showPanel('channel');
+          } else {
+            openOutput('airband');
+          }
         }}
         channelTools={channel.state && {open: activeTab === 'channel', buttonRef: channelToggle,
           toggle: () => togglePanel('channel'), disabled: !channel.state.available,
           title: channel.state.available ? undefined : 'Install SciPy on the receiver to enable channels'}}
-        bandTools={band && {open: activeTab === 'band-monitor', buttonRef: bandToggle,
-          toggle: () => togglePanel('band-monitor')}}
         bookmarks={bookmarksVisible ? bookmarks.bookmarks : null}
         bookmarkTools={{open: activeTab === 'bookmarks', toggle: () => togglePanel('bookmarks'), buttonRef: bookmarksToggle,
           select: () => {
@@ -345,16 +399,15 @@ export default function Dashboard() {
             </Suspense>}
           </SidebarTabPanel>
           <SidebarTabPanel id="channel" active={activeTab}>
-            {channel.state && <ChannelPanel receiver={channel} stop={() => stopListening()} close={closeSidebar} openOutput={openOutput} />}
-          </SidebarTabPanel>
-          <SidebarTabPanel id="band-monitor" active={activeTab}>
-            {band && <BandMonitorPanel state={band} demo={latest.demo} configure={configureBand}
-              close={closeSidebar} playback={bandPlayback} openOutput={openOutput} />}
+            {channel.state && <ChannelPanel receiver={channel} start={startChannel} stop={() => stopListening()}
+              changeExtra={changeExtraChannel} closeTab={closeChannelTab} openOrbitPeer={openOrbitPeer} close={closeSidebar}
+              band={band} demo={latest.demo} playback={bandPlayback}
+              openOutput={openOutput} confirmSetting={confirmSetting} />}
           </SidebarTabPanel>
           <SidebarTabPanel id="bookmarks" active={activeTab}>
             {bookmarksOpened && <BookmarkPanel store={bookmarks} close={closeSidebar} draft={bookmarkDraft} changeDraft={changeBookmarkDraft}
               edit={editBookmark} cancelDraft={() => setBookmarkDraft(null)} actions={bookmarkActions}
-              listen={channel.state?.available ? listenToBookmark : null} selectedIds={selectedBookmarks}
+              selectedIds={selectedBookmarks}
               showAll={() => setSelectedBookmarks(null)} />}
           </SidebarTabPanel>
         </div>

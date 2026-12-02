@@ -56,8 +56,18 @@ export function writeChannelSetting(value) {
   return configureReceiver('/api/listen', value, 'Channel request failed');
 }
 
-export function writeBandMonitor(value) {
-  return configureReceiver('/api/band-monitor', value, 'Band Monitor request failed');
+export function writeExtraChannel(settings, channel) {
+  return configureReceiver(channel ? `/api/listen/channels/${channel.id}` : '/api/listen/channels',
+    channel ? {settings, revision: channel.revision} : settings, 'Channel request failed');
+}
+
+export function writeOrbitPeer(frequency_hz) {
+  return configureReceiver('/api/listen/orbit-peer', {frequency_hz}, 'Could not tune the Orbit peer');
+}
+
+export function controlOrbitCapture(action, {revision, orbitGeneration} = {}) {
+  return configureReceiver('/api/listen/orbit-capture', {action, revision, orbit_generation: orbitGeneration},
+    'Orbit capture request failed');
 }
 
 /** A null result means the four-frame server cache already evicted this sweep. */

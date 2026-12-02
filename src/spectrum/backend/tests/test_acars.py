@@ -65,17 +65,23 @@ class AcarsTests(unittest.TestCase):
                                             + 1j * rng.normal(size=len(positions)))).astype(np.complex64)
         listening = Listening()
         with ChannelTap(listening, capture) as tap:
-            state = listening.configure(request, focus)
-            self.assertEqual(state["audio_channels"], 0)
+            primary = bookmark_tune({"modulation": "am", "frequency_hz": frequency, "bandwidth_hz": 10_000})
+            listening.configure(primary, focus)
+            state = listening.configure_extra(None, request, focus)
+            added, = state["channels"]
+            self.assertEqual(added["audio_channels"], 0)
+            secondary = listening.channel(added["id"])
             deadline = time.monotonic() + 3
             for start in range(0, len(iq), tap.count):
-                while tap.queue.full():
+                worker = tap.workers.get(secondary)
+                while tap.queue.full() or (worker is not None and worker.queue.full()):
                     self.assertLess(time.monotonic(), deadline)
                     time.sleep(0.001)
                 tap.push(iq[start:start + tap.count])
             while not listening.acars_log()["messages"]:
-                self.assertLess(time.monotonic(), deadline, listening.snapshot()["error"])
+                self.assertLess(time.monotonic(), deadline, secondary.read_settings(for_audio=True))
                 time.sleep(0.001)
+            self.assertEqual(listening.snapshot()["applied_revision"], state["revision"])
 
         message, = listening.acars_log()["messages"]
         self.assertEqual(message["frequency_hz"], frequency)

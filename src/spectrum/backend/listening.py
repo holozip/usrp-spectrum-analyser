@@ -1,23 +1,34 @@
 """Channel settings and bounded IQ/PCM delivery from the current capture."""
 from collections import deque
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from queue import Empty, Full, Queue
 import struct
 import threading
 
 import numpy as np
 
-from .acars import AcarsDecoder
-from .demodulation import AUDIO_RATE, BROADCAST_FM_MODES, CHANNEL_MODES, ChannelDemodulator, signal
-from .paging import PAGING_SETUP, PagingDecoder
-from .rds import RdsStation
-from .telemetry import TelemetryDecoder
+from .band_monitor import AIRBAND_MODE, AIRBAND_PRESET, AIRBAND_RANGE
+from .bookmarks import default_bookmark_path
+from .demodulation import (
+    AUDIO_RATE, BROADCAST_FM_MODES, CHANNEL_MODES, IQ_RATES, ChannelDemodulator,
+    FrequencyTranslatedDecimator, signal,
+)
+from .demodulators.acars import AcarsDecoder
+from .demodulators.orbit.mac import orbit_mac_role, orbit_peer
+from .demodulators.orbit.receiver import OrbitReceiver
+from .demodulators.pager import PAGING_SETUP, PagingDecoder
+from .demodulators.rds.groups import RdsStation
+from .demodulators.telemetry import TelemetryDecoder
+from .orbit_recording import OrbitRecording
+from .sweep_plan import HIGH, LOW
 
 
 ACARS_LOG_LIMIT = 100
 PAGING_LOG_LIMIT = 100
 TELEMETRY_LOG_LIMIT = 100
+VHF_QPSK_LOG_LIMIT = 100
+MAX_ORBIT_CHANNELS = 6
 
 
 @dataclass(frozen=True)
@@ -30,11 +41,17 @@ class Tune:
 
     @property
     def audio_channels(self):
-        return 0 if self.mode in ("iq", "acars", "pager", "telemetry") else 2 if self.mode == "wfm_stereo" else 1
+        if self.iq_rate_hz or self.mode in ("acars", "pager", "telemetry", "vhf_qpsk", AIRBAND_MODE):
+            return 0
+        return 2 if self.mode == "wfm_stereo" else 1
+
+    @property
+    def iq_rate_hz(self):
+        return IQ_RATES.get(self.mode)
 
     @property
     def sample_size(self):
-        return 8 if self.mode == "iq" else 2 * self.audio_channels
+        return 8 if self.iq_rate_hz else 2 * self.audio_channels
 
     @property
     def edges(self):
@@ -42,7 +59,11 @@ class Tune:
             return self.frequency_hz, self.frequency_hz + self.filter_hz
         if self.mode == "lsb":
             return self.frequency_hz - self.filter_hz, self.frequency_hz
-        return self.frequency_hz - self.filter_hz / 2, self.frequency_hz + self.filter_hz / 2
+        half = self.filter_hz / 2
+        return self.frequency_hz - half, self.frequency_hz + half
+
+
+AIRBAND_TUNE = Tune(sum(AIRBAND_RANGE) // 2, AIRBAND_MODE, AIRBAND_RANGE[1] - AIRBAND_RANGE[0], None, 50)
 
 
 @dataclass(frozen=True)
@@ -62,7 +83,15 @@ class CaptureUnavailable(ValueError):
     pass
 
 
+class ChannelChanged(ValueError):
+    pass
+
+
 class PagingUnavailable(ValueError):
+    pass
+
+
+class AirBandUnavailable(ValueError):
     pass
 
 
@@ -77,6 +106,8 @@ def bookmark_tune(bookmark):
         label = "wfm_stereo"
     elif label in ("pocsag", "flex", "pocsag / flex"):
         label = "pager"
+    elif label in ("orbit_ln", "orbit_duplex"):
+        label = "vhf_qpsk"
     mode = label if label in CHANNEL_MODES else "wfm" if 87.5e6 <= frequency <= 108e6 else "nfm"
     preset = CHANNEL_MODES[mode]
     width = round(bookmark["bandwidth_hz"] or 0)
@@ -91,8 +122,17 @@ def validate_tune(value, low, high):
     }:
         raise ValueError("Expected a channel frequency and mode, with optional filter, squelch and de-emphasis")
     mode = value["mode"]
+    if mode == AIRBAND_MODE:
+        frequency = value["frequency_hz"]
+        width = value.get("filter_hz", AIRBAND_TUNE.filter_hz)
+        if (type(frequency) is not int or frequency != AIRBAND_TUNE.frequency_hz
+                or type(width) is not int or width != AIRBAND_TUNE.filter_hz
+                or value.get("squelch_dbfs") is not None or value.get("deemphasis_us", 50) != 50
+                or low > AIRBAND_RANGE[0] or high < AIRBAND_RANGE[1]):
+            raise ValueError("Air Band Monitor uses the fixed 117.975–137 MHz passband.")
+        return AIRBAND_TUNE
     if not isinstance(mode, str) or mode not in CHANNEL_MODES:
-        raise ValueError("Choose USB, LSB, NFM, WFM, WFM Stereo, AM, ACARS, Pager, Telemetry or IQ")
+        raise ValueError("Choose a supported channel mode")
     preset = CHANNEL_MODES[mode]
     width = value.get("filter_hz", preset["default"])
     if type(width) is not int or not preset["min"] <= width <= preset["max"]:
@@ -113,9 +153,14 @@ def validate_tune(value, low, high):
 
 
 class Listening:
-    def __init__(self, paging_binary=None):
-        self.condition = threading.Condition()
+    def __init__(self, paging_binary=None, orbit_capture_dir=None, band_monitor=None, *, parent=None):
+        self.parent = parent
+        self.condition = parent.condition if parent else threading.Condition()
         self.request = None
+        self.additional_channels = ()
+        self.extra_channels = {}
+        self.next_channel_id = 1
+        self.band_monitor = band_monitor
         self.capture = None
         self.revision = 0
         self.epoch = 0
@@ -135,21 +180,129 @@ class Listening:
         self.paging_revision = 0
         self.telemetry_messages = deque(maxlen=TELEMETRY_LOG_LIMIT)
         self.telemetry_revision = 0
+        self.vhf_qpsk_messages = deque(maxlen=VHF_QPSK_LOG_LIMIT)
+        self.vhf_qpsk_revision = 0
+        self.orbit_generation = 0
+        self.orbit_activity = {}
+        self.orbit_recording = parent.orbit_recording if parent else OrbitRecording(
+            orbit_capture_dir or default_bookmark_path().parent / "captures")
         self.error = None
+
+    def channel_snapshot(self):
+        band = self.band_monitor.snapshot() if self.request and self.request.mode == AIRBAND_MODE else None
+        applied = (self.revision if band["receiving"] else None) if band else self.applied_revision
+        return {"settings": asdict(self.request) if self.request else None,
+                "revision": self.revision, "applied_revision": applied,
+                "power_dbfs": self.power, "snr_db": self.snr, "squelched": self.squelched,
+                "audio_rate_hz": AUDIO_RATE,
+                "iq_rate_hz": self.request.iq_rate_hz if self.request else None,
+                "audio_channels": self.request.audio_channels if self.request else 0,
+                "audio_epoch": self.epoch, "broadcast": self.broadcast,
+                "error": band["error"] if band else self.error}
 
     def snapshot(self):
         with self.condition:
             capture = self.capture
-            return {"available": signal is not None, "settings": asdict(self.request) if self.request else None,
+            activity = [carrier.copy() for channel in (self, *self.extra_channels.values())
+                        for carrier in channel.orbit_activity.values()]
+            return {**self.channel_snapshot(), "available": signal is not None,
+                    "additional_channels": [asdict(channel) for channel in self.additional_channels],
+                    "channels": [{"id": id_, **channel.channel_snapshot()} for id_, channel in self.extra_channels.items()],
+                    "max_orbit_channels": MAX_ORBIT_CHANNELS,
                     "capture": asdict(capture) if capture else None, "window": capture.window if capture else None,
-                    "revision": self.revision, "applied_revision": self.applied_revision,
-                    "power_dbfs": self.power, "snr_db": self.snr,
-                    "squelched": self.squelched, "audio_rate_hz": AUDIO_RATE,
-                    "audio_channels": self.request.audio_channels if self.request else 0,
-                    "audio_epoch": self.epoch, "broadcast": self.broadcast, "acars_revision": self.acars_revision,
+                    "acars_revision": self.acars_revision,
                     "paging_available": self.paging_binary is not None, "paging_revision": self.paging_revision,
                     "telemetry_revision": self.telemetry_revision,
-                    "error": self.error}
+                    "vhf_qpsk_revision": self.vhf_qpsk_revision,
+                    "orbit_generation": self.orbit_generation,
+                    "orbit_activity": sorted(activity, key=lambda carrier: carrier["frequency_hz"]),
+                    "orbit_peers": self.orbit_peers(),
+                    "orbit_capture": self.orbit_recording.snapshot()}
+
+    def channel(self, channel_id):
+        with self.condition:
+            return self.extra_channels.get(channel_id)
+
+    def sessions(self):
+        with self.condition:
+            return (self, *self.extra_channels.values())
+
+    def _orbit_tunes(self):
+        return [(id_, tune) for id_, session in ((None, self), *self.extra_channels.items())
+                if session.request and session.request.mode == "vhf_qpsk"
+                for tune in (session.request, *session.additional_channels)]
+
+    def orbit_peers(self):
+        with self.condition:
+            hints = [(tune, orbit_peer(tune.frequency_hz, tune.filter_hz)) for _, tune in self._orbit_tunes()]
+            carriers = {hint["carrier_frequency_hz"] for _, hint in hints if hint}
+            return [{"tuned_frequency_hz": tune.frequency_hz, **hint,
+                     "peer_configured": hint["peer_frequency_hz"] in carriers}
+                    for tune, hint in hints if hint]
+
+    def add_orbit_peer(self, frequency_hz, focus, max_span, *, focus_locked=False):
+        with self.condition:
+            tunes = self._orbit_tunes()
+            source = next((tune for _, tune in tunes if tune.frequency_hz == frequency_hz), None)
+            hint = orbit_peer(source.frequency_hz, source.filter_hz) if source else None
+            if hint is None:
+                raise ChannelChanged("No observed peer is available for the selected Orbit channel.")
+            peer_hz = hint["peer_frequency_hz"]
+            existing = next(((id_, tune) for id_, tune in tunes
+                             if tune.edges[0] <= peer_hz <= tune.edges[1]), None)
+            peer_id, peer = existing if existing else (self.next_channel_id, replace(source, frequency_hz=peer_hz))
+            low = min(source.edges[0], peer.edges[0])
+            high = max(source.edges[1], peer.edges[1])
+            if not (focus and focus[1] - focus[0] <= max_span and focus[0] <= low and high <= focus[1]):
+                if focus_locked:
+                    raise CaptureUnavailable("Stop Air Band Monitor to receive both Orbit frequencies.")
+                if self.capture:
+                    for session in self.sessions():
+                        for tune in (session.request, *session.additional_channels):
+                            if tune and self.capture.contains(tune):
+                                low = min(low, tune.edges[0])
+                                high = max(high, tune.edges[1])
+                span = high - low
+                if span > max_span:
+                    raise CaptureUnavailable("Both Orbit frequencies and the receiving channels must fit in one IQ capture.")
+                margin = min(100_000, (max_span - span) / 2)
+                focus = (max(LOW, low - margin), min(HIGH, high + margin))
+            if not existing:
+                self.configure_extra(None, peer, focus, wait_for_capture=True)
+            return peer_id, focus
+
+    def configure_extra(self, channel_id, request, focus, revision=None, *, wait_for_capture=False):
+        with self.condition:
+            if channel_id is None:
+                if request is None:
+                    raise ValueError("Choose a channel frequency and demodulator.")
+                channel = Listening(self.paging_binary, band_monitor=self.band_monitor, parent=self)
+                channel.capture = self.capture
+                channel.configure(request, focus, wait_for_capture=wait_for_capture)
+                self.extra_channels[self.next_channel_id] = channel
+                self.next_channel_id += 1
+            else:
+                channel = self.extra_channels[channel_id]
+                channel.configure(request, focus, revision=revision)
+                if request is None:
+                    del self.extra_channels[channel_id]
+            return self.snapshot()
+
+    def stop_all(self):
+        with self.condition:
+            for channel in self.sessions():
+                channel._set_request(None)
+            self.extra_channels.clear()
+            return self.snapshot()
+
+    def stop_airband(self):
+        with self.condition:
+            if self.request and self.request.mode == AIRBAND_MODE:
+                self._set_request(None)
+            for id_, channel in tuple(self.extra_channels.items()):
+                if channel.request.mode == AIRBAND_MODE:
+                    channel._set_request(None)
+                    del self.extra_channels[id_]
 
     def acars_log(self):
         with self.condition:
@@ -163,16 +316,76 @@ class Listening:
         with self.condition:
             return {"messages": list(reversed(self.telemetry_messages))}
 
-    def configure(self, request, focus):
+    def vhf_qpsk_log(self):
         with self.condition:
+            return {"messages": list(reversed(self.vhf_qpsk_messages))}
+
+    def start_orbit_capture(self, revision, generation=None):
+        with self.condition:
+            if revision != self.revision or (generation is not None and generation != self.orbit_generation):
+                raise ValueError("The channel selection changed. Start the capture again.")
+            sessions = [channel for channel in self.sessions() if channel.request and channel.request.mode == "vhf_qpsk"]
+            if not sessions:
+                raise ValueError("Start an Orbit channel before capturing packets.")
+            frequencies = [frequency for channel in sessions for frequency in channel.orbit_activity]
+            self.orbit_recording.start(sessions[0].request.frequency_hz, frequencies)
+            return self.snapshot()
+
+    def vhf_qpsk_batches(self, cursor, generation):
+        """Yield new records until the channel selection changes."""
+        while True:
+            with self.condition:
+                self.condition.wait_for(
+                    lambda: self.orbit_generation != generation or self.vhf_qpsk_revision > cursor, timeout=2)
+                stopped = self.orbit_generation != generation
+                records = [frame for frame in self.vhf_qpsk_messages
+                           if frame["id"] > cursor and frame["orbit_generation"] == generation]
+                cursor = self.vhf_qpsk_revision
+            if records or not stopped:
+                yield records
+            if stopped:
+                return
+
+    def configure(self, request, focus, *, additional_channels=None, revision=None, wait_for_capture=False):
+        with self.condition:
+            if revision is not None and revision != self.revision:
+                raise ChannelChanged("The channel selection changed. Apply the change again.")
+            orbit = request is not None and request.mode == "vhf_qpsk"
+            editing_list = additional_channels is not None
+            if additional_channels is None:
+                additional_channels = self.additional_channels if orbit else ()
+            additional_channels = tuple(additional_channels)
+            if additional_channels and (not orbit or any(channel.mode != "vhf_qpsk" for channel in additional_channels)):
+                raise ValueError("Additional channels require Orbit LN decoding.")
+            if orbit:
+                channels = (request, *additional_channels)
+                if len(channels) > MAX_ORBIT_CHANNELS:
+                    raise ValueError(f"Orbit LN supports up to {MAX_ORBIT_CHANNELS} channels.")
+                if len({channel.frequency_hz for channel in channels}) != len(channels):
+                    raise ValueError("Choose a different frequency for each Orbit channel.")
             if request is not None:
-                if request.mode == "pager" and self.paging_binary is None:
+                owner = self.parent or self
+                other_tunes = {(tune.mode, tune.frequency_hz)
+                               for session in owner.sessions() if session is not self
+                               for tune in (session.request, *session.additional_channels) if tune}
+                if any(tune.mode in ("vhf_qpsk", AIRBAND_MODE) and (tune.mode, tune.frequency_hz) in other_tunes
+                       for tune in (request, *additional_channels)):
+                    raise ValueError("This frequency and demodulator are already running.")
+                if request.mode == AIRBAND_MODE:
+                    if self.band_monitor is None or not self.band_monitor.available:
+                        raise AirBandUnavailable("Air Band Monitor requires SciPy and the default 56 MS/s receiver setup.")
+                    self.band_monitor.configure(AIRBAND_PRESET)
+                elif request.mode == "pager" and self.paging_binary is None:
                     raise PagingUnavailable(PAGING_SETUP)
-                if self.capture is None or self.capture.focus != focus:
-                    raise CaptureUnavailable("Zoom the spectrum to a continuous capture before listening.")
-                if not self.capture.contains(request):
-                    raise CaptureUnavailable("The entire channel must fit in the current IQ capture.")
-            self._set_request(request)
+                previous = (self.request, *self.additional_channels)
+                check = tuple(channel for channel in (request, *additional_channels)
+                              if channel not in previous) if editing_list else (request,)
+                if check and request.mode != AIRBAND_MODE and not wait_for_capture:
+                    if self.capture is None or self.capture.focus != focus:
+                        raise CaptureUnavailable("Zoom the spectrum to a continuous capture before listening.")
+                    if any(not self.capture.contains(channel) for channel in check):
+                        raise CaptureUnavailable("The entire channel must fit in the current IQ capture.")
+            self._set_request(request, additional_channels)
             return self.snapshot()
 
     def recall(self, preset, low, high):
@@ -186,17 +399,35 @@ class Listening:
                                           deemphasis_us=self.request.deemphasis_us))
             return self.snapshot()
 
-    def _set_request(self, request):
-        if request == self.request and (request is None or not self.error):
+    def _set_request(self, request, additional_channels=()):
+        if (request, additional_channels) == (self.request, self.additional_channels) and (request is None or not self.error):
             return
         changed_format = (request is not None and self.request is not None
-                          and request.sample_size != self.request.sample_size)
+                          and (request.sample_size != self.request.sample_size
+                               or request.iq_rate_hz != self.request.iq_rate_hz))
         broadcast = request is not None and request.mode in BROADCAST_FM_MODES
         same_station = (broadcast and self.request is not None and self.request.mode in BROADCAST_FM_MODES
                         and request.frequency_hz == self.request.frequency_hz)
         if not same_station:
             self.rds_station = RdsStation(request.frequency_hz) if broadcast else None
+        previous_channels = (self.request, *self.additional_channels)
+        if self.request and self.request.mode == AIRBAND_MODE and (not request or request.mode != AIRBAND_MODE):
+            self.band_monitor.configure(None)
         self.request = request
+        self.additional_channels = additional_channels
+        if (request and request.mode == "vhf_qpsk") or any(
+                channel and channel.mode == "vhf_qpsk" for channel in previous_channels):
+            owner = self.parent or self
+            owner.orbit_generation += 1
+            owner.orbit_recording.stop()
+        activity = {}
+        if request is not None and request.mode == "vhf_qpsk":
+            for channel in sorted((request, *additional_channels), key=lambda channel: channel.frequency_hz):
+                frequency = channel.frequency_hz
+                activity[frequency] = (self.orbit_activity.get(frequency) if channel in previous_channels else None) or {
+                    "frequency_hz": frequency, "verified": 0, "data": 0, "qam64": 0, "undecoded": 0,
+                }
+        self.orbit_activity = activity
         self.revision += 1
         self.interrupt(keep_rds=same_station)
         if request is None or changed_format:
@@ -204,9 +435,10 @@ class Listening:
 
     def set_capture(self, capture):
         with self.condition:
-            self.capture = capture
-            if self.request is not None:
-                self.interrupt()
+            for channel in self.sessions():
+                channel.capture = capture
+                if channel.request is not None:
+                    channel.interrupt()
 
     def interrupt(self, keep_rds=True):
         with self.condition:
@@ -239,34 +471,78 @@ class Listening:
             request = None if for_audio and self.error else self.request
             return request, self.capture, self.revision, self.epoch
 
+    def read_work(self, capture):
+        with self.condition:
+            request = self.request
+            if request is None or request.mode == AIRBAND_MODE or self.capture is not capture or self.error:
+                return None, (), self.revision, self.epoch
+            orbit = request.mode == "vhf_qpsk"
+            channels = tuple(channel for channel in (request, *self.additional_channels)
+                             if capture.contains(channel)) if orbit else ()
+            if not channels and (orbit or not capture.contains(request)):
+                request = None
+            return request, channels, self.revision, self.epoch
+
     def read_rds_station(self, revision, epoch):
         with self.condition:
             if revision == self.revision and epoch == self.epoch:
                 return self.rds_station
             return None
 
-    def publish(self, revision, epoch, pcm, power, squelched, broadcast=None, snr=None, acars=(), telemetry=()):
+    def publish(self, revision, epoch, pcm, power, squelched, broadcast=None, snr=None, acars=(), telemetry=(),
+                vhf_qpsk=()):
         with self.condition:
             if revision == self.revision and epoch == self.epoch:
+                owner = self.parent or self
                 self.applied_revision = revision
-                self.power = round(power, 1)
+                self.power = round(power, 1) if power is not None else None
                 self.snr = round(snr, 1) if snr is not None else None
                 self.squelched = squelched
                 self.broadcast = broadcast
                 if self.request and self.request.mode == "acars":
                     for message in acars:
-                        self.acars_revision += 1
-                        self.acars_messages.append({
-                            **message, "id": self.acars_revision, "frequency_hz": self.request.frequency_hz,
+                        owner.acars_revision += 1
+                        owner.acars_messages.append({
+                            **message, "id": owner.acars_revision, "frequency_hz": self.request.frequency_hz,
                             "received_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
                         })
                 elif self.request and self.request.mode == "telemetry":
                     for packet in telemetry:
-                        self.telemetry_revision += 1
-                        self.telemetry_messages.append({
-                            **packet, "id": self.telemetry_revision, "frequency_hz": self.request.frequency_hz,
+                        owner.telemetry_revision += 1
+                        owner.telemetry_messages.append({
+                            **packet, "id": owner.telemetry_revision, "frequency_hz": self.request.frequency_hz,
                             "received_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
                         })
+                elif self.request and self.request.mode == "vhf_qpsk":
+                    for frame in vhf_qpsk:
+                        owner.vhf_qpsk_revision += 1
+                        record = {
+                            "frequency_hz": self.request.frequency_hz,
+                            "received_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                            **frame, "id": owner.vhf_qpsk_revision,
+                            "channel_revision": revision, "orbit_generation": owner.orbit_generation,
+                        }
+                        mac = record.get("orbit_mac")
+                        if record.get("mac_crc_verified") and mac:
+                            peer = orbit_peer(record["frequency_hz"], self.request.filter_hz)
+                            if peer and orbit_mac_role(mac) == peer["role"]:
+                                record["orbit_peer"] = peer
+                        owner.vhf_qpsk_messages.append(record)
+                        alternate = record.get("phy_variant") == "alternate_sync"
+                        verified = record.get("mac_crc_verified")
+                        carrier = self.orbit_activity.get(record["frequency_hz"])
+                        if carrier is not None and verified:
+                            carrier["verified"] += 1
+                            carrier["data"] += (record.get("orbit_mac") or {}).get("frame_type") == 4
+                            carrier["qam64"] += record.get("modulation") == "64-QAM"
+                            if "qam64_reference_sync_sample" in record and carrier["undecoded"]:
+                                carrier["undecoded"] -= 1
+                        elif carrier is not None and alternate:
+                            carrier["undecoded"] += 1
+                        if alternate or verified:
+                            self.orbit_recording.append(record)
+                    if vhf_qpsk:
+                        self.condition.notify_all()
                 else:
                     self.append(pcm)
 
@@ -275,10 +551,11 @@ class Listening:
             return
         with self.condition:
             if revision == self.revision and epoch == self.epoch and self.request and self.request.mode == "pager":
+                owner = self.parent or self
                 for message in messages:
-                    self.paging_revision += 1
-                    self.paging_messages.append({
-                        **message, "id": self.paging_revision, "frequency_hz": self.request.frequency_hz,
+                    owner.paging_revision += 1
+                    owner.paging_messages.append({
+                        **message, "id": owner.paging_revision, "frequency_hz": self.request.frequency_hz,
                         "received_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
                     })
 
@@ -318,43 +595,63 @@ class Listening:
 
 
 class ChannelTap:
-    """Copy IQ for the audio worker without blocking the spectrum capture loop."""
+    """Copy each receiver IQ block once and share it among channel workers."""
 
     def __init__(self, listening, capture, band=None):
         self.listening = listening
         self.capture = capture
         self.band = band
         self.count = round(capture.rate_hz * 0.02)
-        self.queue = Queue(maxsize=4)
-        self.stopping = threading.Event()
-        self.thread = None
+        self.primary = ChannelWorker(listening, capture)
+        self.queue = self.primary.queue
+        self.workers = {listening: self.primary}
+        self.retired = []
         self.serial = self.filled = 0
-        self.version = None
+        self.clock_origin = None
+        self.sample_offset = 0
         self.buffer = None
 
     def __enter__(self):
         self.listening.set_capture(self.capture)
         if signal is not None:
-            self.thread = threading.Thread(target=self.run, daemon=True, name="channel-dsp")
-            self.thread.start()
+            self.primary.start()
         return self
 
     def __exit__(self, *_args):
         self.listening.set_capture(None)
-        self.stopping.set()
-        if self.thread is not None:
-            self.thread.join()
+        workers = (*self.workers.values(), *self.retired)
+        for worker in workers:
+            worker.stopping.set()
+        for worker in workers:
+            if worker.thread is not None:
+                worker.thread.join()
 
     def push(self, samples):
         if self.band is not None:
             self.band.push(samples)
-        request, capture, revision, epoch = self.listening.read_settings(for_audio=True)
-        if request is None or capture is not self.capture or not capture.contains(request):
+        sessions = self.listening.sessions()
+        active = []
+        for session in sessions:
+            request, _, revision, epoch = session.read_work(self.capture)
+            if request is not None:
+                worker = self.workers.get(session)
+                if worker is None:
+                    worker = ChannelWorker(session, self.capture)
+                    try:
+                        worker.start()
+                    except RuntimeError as error:
+                        session.fail(revision, epoch, error)
+                        continue
+                    self.workers[session] = worker
+                active.append((worker, (revision, epoch)))
+        for session in self.workers.keys() - set(sessions):
+            worker = self.workers.pop(session)
+            worker.stopping.set()
+            self.retired.append(worker)
+        self.retired = [worker for worker in self.retired if worker.thread.is_alive()]
+        if not active:
+            self.reset_clock()
             return
-        version = (revision, epoch)
-        if version != self.version:
-            self.version = version
-            self.filled = 0
         while len(samples):
             if self.filled == 0:
                 self.buffer = np.empty(self.count, dtype=np.complex64)
@@ -364,19 +661,45 @@ class ChannelTap:
             samples = samples[count:]
             if self.filled == self.count:
                 self.serial += 1
-                block = (self.serial, version, self.buffer)
-                try:
-                    self.queue.put_nowait(block)
-                except Full:
-                    # Drop audio work under load. RX and FFT keep running.
-                    pass
+                if self.clock_origin is None:
+                    self.clock_origin = datetime.now(timezone.utc) - timedelta(seconds=self.count / self.capture.rate_hz)
+                for worker, version in active:
+                    worker.submit((self.serial, version, self.buffer, self.clock_origin, self.sample_offset))
+                self.sample_offset += self.count
                 self.filled = 0
+
+    def reset_clock(self):
+        self.filled = self.sample_offset = 0
+        self.clock_origin = None
 
     def gap(self):
         if self.band is not None:
             self.band.gap()
-        if self.listening.read_settings()[0] is not None:
-            self.listening.interrupt()
+        self.reset_clock()
+        with self.listening.condition:
+            for session in self.listening.sessions():
+                if session.request is not None:
+                    session.interrupt()
+
+
+class ChannelWorker:
+    def __init__(self, listening, capture):
+        self.listening = listening
+        self.capture = capture
+        self.queue = Queue(maxsize=4)
+        self.stopping = threading.Event()
+        self.thread = None
+
+    def start(self):
+        self.thread = threading.Thread(target=self.run, daemon=True, name="channel-dsp")
+        self.thread.start()
+
+    def submit(self, block):
+        try:
+            self.queue.put_nowait(block)
+        except Full:
+            # A slow decoder drops its own blocks without blocking the receiver.
+            pass
 
     def run(self):
         previous = 0
@@ -385,25 +708,28 @@ class ChannelTap:
         acars = None
         pager = None
         telemetry = None
+        vhf_qpsk = None
+        translate = None
         try:
             while not self.stopping.is_set():
                 try:
                     block = self.queue.get(timeout=0.04)
                 except Empty:
                     block = None
-                request, capture, revision, epoch = self.listening.read_settings(for_audio=True)
+                request, orbit_channels, revision, epoch = self.listening.read_work(self.capture)
+                capture = self.capture
                 current = (revision, epoch)
                 if pager is not None and (request is None or version != current):
                     pager.close()
                     pager = None
-                if request is None or capture is not self.capture:
+                if request is None:
                     continue
                 try:
                     if block is None:
                         if pager is not None:
                             self.listening.publish_pages(revision, epoch, pager.read())
                         continue
-                    serial, block_version, samples = block
+                    serial, block_version, samples, clock_origin, sample_offset = block
                     if block_version != current:
                         continue
                     missed = version == block_version and serial != previous + 1
@@ -413,16 +739,29 @@ class ChannelTap:
                             pager.close()
                             pager = None
                     if missed or version != block_version:
-                        dsp = ChannelDemodulator(capture.rate_hz, request.frequency_hz - capture.center_hz,
-                                                 request.mode, request.filter_hz, request.deemphasis_us,
-                                                 rds_station=self.listening.read_rds_station(revision, epoch))
+                        if orbit_channels:
+                            vhf_qpsk = OrbitReceiver(capture, request, orbit_channels, clock_origin, sample_offset)
+                        else:
+                            vhf_qpsk = None
+                            rate, offset = capture.rate_hz, request.frequency_hz - capture.center_hz
+                            translate = None
+                            if self.listening.parent is not None and rate >= 8_000_000:
+                                translate = FrequencyTranslatedDecimator(rate, offset)
+                                rate, offset = translate.rate, 0
+                            dsp = ChannelDemodulator(rate, offset,
+                                                     request.mode, request.filter_hz, request.deemphasis_us,
+                                                     rds_station=self.listening.read_rds_station(revision, epoch))
                         acars = AcarsDecoder(AUDIO_RATE) if request.mode == "acars" else None
                         telemetry = TelemetryDecoder() if request.mode == "telemetry" else None
                         if request.mode == "pager":
                             pager = PagingDecoder(self.listening.paging_binary)
                         version = block_version
-                    output, power = dsp.process(samples)
                     previous = serial
+                    if vhf_qpsk is not None:
+                        records, power, snr = vhf_qpsk.process(samples)
+                        self.listening.publish(revision, epoch, b"", power, False, snr=snr, vhf_qpsk=records)
+                        continue
+                    output, power = dsp.process(translate.process(samples) if translate else samples)
                     if pager is not None:
                         self.listening.publish_pages(revision, epoch, pager.read())
                         pager.feed(output)
@@ -433,7 +772,7 @@ class ChannelTap:
                     elif telemetry is not None:
                         self.listening.publish(revision, epoch, b"", power, False, snr=dsp.snr_db,
                                                telemetry=telemetry.process(output))
-                    elif request.mode == "iq":
+                    elif request.iq_rate_hz:
                         self.listening.publish(revision, epoch, output.astype("<c8", copy=False).tobytes(),
                                                power, False, snr=dsp.snr_db)
                     else:

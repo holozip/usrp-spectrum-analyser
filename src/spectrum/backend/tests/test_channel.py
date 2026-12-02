@@ -4,7 +4,8 @@ import unittest
 import numpy as np
 
 from src.spectrum.backend.demodulation import (
-    AUDIO_RATE, DEMO_FM, DEMO_STEREO_HZ, BroadcastFM, ChannelDemodulator, DemoStereo, demo_iq, signal,
+    AUDIO_RATE, DEMO_FM, DEMO_STEREO_HZ, BroadcastFM, ChannelDemodulator, DemoStereo, FrequencyTranslatedDecimator,
+    demo_iq, lowpass, signal,
 )
 from src.spectrum.backend.listening import CaptureUnavailable, IQCapture, Listening, bookmark_tune, validate_tune
 from src.spectrum.backend.rds import (
@@ -15,6 +16,19 @@ from src.spectrum.backend.rds import (
 
 @unittest.skipIf(signal is None, "FM requires SciPy")
 class ChannelDspTests(unittest.TestCase):
+    def test_frequency_translated_decimator_keeps_phase_across_uneven_blocks(self):
+        rate, offset = 32_000_000, 5_499_024
+        dsp = FrequencyTranslatedDecimator(rate, offset)
+        step = round(rate / dsp.rate)
+        rng = np.random.default_rng(61825)
+        noise = rng.standard_normal((2, 8001)).astype(np.float32)
+        samples = noise[0] + 1j * noise[1]
+        rotation = np.exp(-2j * np.pi * offset * np.arange(len(samples)) / rate).astype(np.complex64)
+        taps = lowpass(rate, dsp.rate / 2, .8 * dsp.rate).astype(np.float32)
+        expected = signal.upfirdn(taps, samples * rotation, down=step)[:(len(samples) + step - 1) // step]
+        received = np.concatenate([dsp.process(chunk) for chunk in np.split(samples, [1, 62, 374, 3015])])
+        np.testing.assert_allclose(received, expected, atol=2e-6, rtol=2e-6)
+
     def test_snr_uses_the_channel_filter_and_nearby_noise(self):
         rate = 1_200_000
         offset = 240_000
@@ -174,6 +188,23 @@ class ChannelDspTests(unittest.TestCase):
         phase = np.angle(np.mean(samples[1001:] * samples[1000:-1].conj()))
         self.assertAlmostEqual(AUDIO_RATE * phase / (2 * np.pi), -4800, delta=1)
 
+    def test_wide_iq_preserves_three_tones_and_rejects_a_decimation_alias(self):
+        rate = 5_600_000
+        output_rate = 480_000
+        offset = 260_000
+        time = np.arange(rate // 20) / rate
+        mixed = sum(level * np.exp(2j * np.pi * (offset + tone) * time)
+                    for tone, level in ((-125_000, 0.04), (0, 0.04), (125_000, 0.04), (355_000, 0.4)))
+        decoder = ChannelDemodulator(rate, offset, "iq_wide", 320_000, 50)
+        chunks = np.array_split(mixed.astype(np.complex64), 7)
+        samples = np.concatenate([decoder.process(chunk)[0] for chunk in chunks])
+        self.assertEqual(samples.dtype, np.dtype("complex64"))
+        self.assertAlmostEqual(len(samples), output_rate // 20, delta=1)
+        steady = samples[4800:]
+        axis = np.arange(len(steady)) / output_rate
+        for tone in (-125_000, 0, 125_000):
+            amplitude = abs(np.mean(steady * np.exp(-2j * np.pi * tone * axis)))
+            self.assertAlmostEqual(amplitude, 0.04, delta=0.001)
 
 class RdsProtocolTests(unittest.TestCase):
     def group_bits(self, group, corrupt=()):

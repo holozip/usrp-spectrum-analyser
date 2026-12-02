@@ -47,7 +47,7 @@ export function BandMonitorMarkers({layout, data, monitoring, timeline, active, 
     replay(clip);
   }
 
-  return <div className="band-marker-layer" role="group" aria-label="Band Monitor frequency markers"
+  return <div className="band-marker-layer" role="group" aria-label="Air Band Monitor frequency markers"
     style={{top: layout.top, left: LEFT_MARGIN, right: RIGHT_MARGIN}}
     onKeyDown={event => {
       if (event.key === 'Escape' && expanded !== null) {

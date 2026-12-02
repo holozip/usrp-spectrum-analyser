@@ -7,7 +7,8 @@ import {useOutputLog} from './useOutputLog.js';
 const dayFormat = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeZone: 'UTC'});
 const timeFormat = new Intl.DateTimeFormat(undefined, {hourCycle: 'h23', hour: '2-digit', minute: '2-digit',
   second: '2-digit', timeZone: 'UTC'});
-const FACETS = {pager: ['Protocol', 'All protocols'], acars: ['ACARS label', 'All labels'], airband: ['Channel', 'All channels']};
+const FACETS = {pager: ['Protocol', 'All protocols'], acars: ['ACARS label', 'All labels'],
+  airband: ['Channel', 'All channels']};
 
 const OutputList = memo(function OutputList({items, byAircraft, selected, select}) {
   const groups = Map.groupBy(items, item => byAircraft ? item.aircraft : dayFormat.format(item.time));
@@ -98,9 +99,10 @@ export default function OutputWorkspace({open, close, type, setType, listen, ban
   const visibleSources = type === 'all' ? Object.keys(sources) : [type];
   const failed = visibleSources.filter(source => sources[source].failed).map(source => OUTPUT_TYPES[source]);
   const loading = visibleSources.some(source => sources[source].loading && !sources[source].failed);
-  const waiting = type === 'pager' && listen?.settings?.mode === 'pager' ? 'Waiting for pager messages…'
-    : type === 'acars' && listen?.settings?.mode === 'acars' ? 'Waiting for ACARS messages…'
-      : type === 'telemetry' && listen?.settings?.mode === 'telemetry' ? 'Waiting for telemetry packets…'
+  const receiving = listen?.settings?.mode === type || listen?.channels?.some(channel => channel.settings.mode === type);
+  const waiting = type === 'pager' && receiving ? 'Waiting for pager messages…'
+    : type === 'acars' && receiving ? 'Waiting for ACARS messages…'
+      : type === 'telemetry' && receiving ? 'Waiting for telemetry packets…'
         : type === 'airband' && band?.enabled ? 'Waiting for airband recordings…' : 'No output received yet.';
 
   function scrollToResults() {

@@ -6,8 +6,8 @@ from dataclasses import replace
 
 import numpy as np
 
-from .band_monitor import AIRBAND_RANGE, BandMonitor, DemoAirband
-from .demodulation import DemoStereo, demo_iq
+from .band_monitor import AIRBAND_RANGE, BandMonitor
+from .demo_signals import DemoAirband, DemoStereo, demo_iq
 from .fpga_sweep import BandSweep
 from .listening import ChannelTap, IQCapture, Listening
 from .receiver import Demo, Receiver, spectrum_power
@@ -17,7 +17,7 @@ from .sweep_plan import (
 )
 
 DEMO_CAPTURE_RATE = 2.4e6
-DEMO_AIRBAND_RATE = 24e6
+DEMO_WIDE_CAPTURE_RATE = 24e6
 PEAK_BUCKET_SECONDS = 0.2
 CONTINUOUS_UPDATE_SECONDS = 0.04
 CLOCK_SETTLE_SECONDS = 0.25
@@ -50,10 +50,10 @@ class RecentPeaks:
 class Sweep:
     def __init__(self, args, transcriber=None, paging_binary=None):
         self.args = args
-        self.listening = Listening(paging_binary)
         self.band_monitor = BandMonitor(
             args.demo or getattr(args, "rate", FIXED_TUNING_RATE / 1e6) * 1e6 == FIXED_TUNING_RATE, transcriber,
         )
+        self.listening = Listening(paging_binary, band_monitor=self.band_monitor)
         self._focus_state = (None, 0.0)
         self.navigation_lock = threading.Lock()
         self.navigation_revision = 0
@@ -95,6 +95,16 @@ class Sweep:
         session = self.band_monitor.session
         focus, changed_at = self._focus_state
         return (AIRBAND_RANGE if session is not None else focus), changed_at, session
+
+    def configure_orbit_peer(self, frequency_hz):
+        with self.navigation_lock:
+            spans = self.snapshot["fixed_tuning_spans_hz"]
+            limit = DEMO_WIDE_CAPTURE_RATE if self.args.demo else max(spans, default=0)
+            focus, _, band_session = self.acquisition_target()
+            peer_id, focus = self.listening.add_orbit_peer(
+                frequency_hz, focus, limit, focus_locked=band_session is not None)
+            self.focus = focus
+            return {**self.listening.snapshot(), "peer_channel_id": peer_id, "survey_focus": self.focus}
 
     def run(self):
         receiver = None
@@ -180,7 +190,10 @@ class Sweep:
                         receiver.change_clock(clock, plan.rate if plan else rf.rate)
                         self.capture_bandwidth = rf.stream_bandwidth
                         self.master_clock = rf.master_clock
-                demo_continuous = self.args.demo and (band_session is not None or (focus and focus[1] - focus[0] <= 2e6))
+                span = focus[1] - focus[0] if focus else float("inf")
+                demo_continuous = self.args.demo and (band_session is not None or span <= 2e6
+                    or (span <= DEMO_WIDE_CAPTURE_RATE
+                        and any(peer["peer_configured"] for peer in self.listening.orbit_peers())))
                 image_region = ((focus, self.capture_antenna, self.capture_gain, averages)
                                 if plan is None and self.image_reject_available
                                 and self.image_reject_requested else None)
@@ -257,9 +270,10 @@ class Sweep:
         return True
 
     def demo_continuous(self, receiver, focus, averages, band_session=None):
-        rate = DEMO_AIRBAND_RATE if band_session is not None else DEMO_CAPTURE_RATE
+        wide = band_session is not None or focus[1] - focus[0] > 2e6
+        rate = DEMO_WIDE_CAPTURE_RATE if wide else DEMO_CAPTURE_RATE
         center = sum(focus) / 2
-        fft_size = 16384 if band_session is not None else 8192
+        fft_size = 16384 if wide else 8192
         fft_window = np.hanning(fft_size)
         fft_sum = fft_window.sum()
         count = fft_size * averages

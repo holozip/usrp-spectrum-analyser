@@ -10,6 +10,13 @@ function stopBand(request) {
   });
 }
 
+async function selectMonitor(page) {
+  await page.getByRole('button', {name: 'Channel', exact: true}).click();
+  const panel = page.getByRole('complementary', {name: 'Channel controls'});
+  await panel.getByLabel('Demodulator').selectOption({label: 'Air Band Monitor'});
+  return panel;
+}
+
 function tonePower(wav, frequency) {
   const sampleRate = wav.readUInt32LE(24);
   let real = 0;
@@ -23,31 +30,46 @@ function tonePower(wav, frequency) {
   return real ** 2 + imaginary ** 2;
 }
 
-test('Band Monitor records overlapping demo AM and replays each carrier independently', async ({page, request}) => {
+test('the Air Band Monitor channel records overlapping demo AM and replays each carrier independently', async ({page, request}) => {
   await stopBand(request);
   await request.post('/api/listen', {data: {stop: 'full'}});
   try {
-    await page.goto('/');
-    await page.getByRole('button', {name: 'Band Monitor', exact: true}).click();
-    const panel = page.getByRole('complementary', {name: 'Band Monitor'});
-    await expect(panel.getByText('117.975–137 MHz · AM')).toBeVisible();
-    await panel.getByRole('button', {name: 'Start', exact: true}).click();
-    await expect(panel.getByText('Monitoring simulated airband')).toBeVisible({timeout: 10000});
-
     const focused = [124800000, 125200000];
     expect((await request.post('/api/focus', {data: focused})).ok()).toBe(true);
-    const listen = await request.post('/api/listen', {data: {mode: 'am', frequency_hz: carriers[0], filter_hz: 6200}});
-    expect(listen.ok()).toBe(true);
-    const channel = await listen.json();
-    await expect.poll(async () => (await (await request.get('/api/listen')).json()).applied_revision)
-      .toBe(channel.revision);
+    await expect.poll(async () => (await (await request.get('/api/listen')).json()).capture?.focus).toEqual(focused);
+    expect((await request.post('/api/listen', {data: {mode: 'am', frequency_hz: 125010000}})).ok()).toBe(true);
+    await page.goto('/');
+    const panel = page.getByRole('complementary', {name: 'Channel controls'});
+    await panel.getByLabel('Demodulator').selectOption({label: 'Air Band Monitor'});
+    await expect(panel.getByLabel('Passband')).toHaveValue('117.975–137 MHz · 19.025 MHz wide · AM');
+    await expect(panel.getByRole('button', {name: 'Start Air Band Monitor'})).toHaveCount(0);
+    await expect(panel.getByText('Monitoring simulated airband')).toBeVisible({timeout: 10000});
+
+    expect((await request.post('/api/focus', {data: focused})).ok()).toBe(true);
+    const channel = await (await request.get('/api/listen')).json();
+    expect(channel.settings).toMatchObject({mode: 'air_band_monitor', frequency_hz: 127487500, filter_hz: 19025000});
+    expect(channel.applied_revision).toBe(channel.revision);
     const state = await (await request.get('/api/sweep')).json();
     expect(state.focus).toEqual(focused);
     expect(state.capture_focus).toEqual(airband);
+    expect((await request.post('/api/listen/channels', {
+      data: {mode: 'am', frequency_hz: carriers[0], filter_hz: 6200},
+    })).ok()).toBe(true);
+    const tabs = panel.getByRole('tablist', {name: 'Tuned channels'});
+    const amTab = tabs.getByRole('tab', {name: '125 MHz · AM'});
+    await amTab.click();
+    const am = panel.getByRole('tabpanel', {name: '125 MHz · AM'});
+    await expect(am).toContainText('Running');
 
+    await tabs.getByRole('tab', {name: 'Air Band Monitor'}).click();
     await expect(panel.getByText('2 recordings', {exact: true})).toBeVisible({timeout: 10000});
-    await panel.getByRole('button', {name: 'Stop', exact: true}).click();
-    await expect(panel.getByText('Stopped', {exact: true})).toBeVisible();
+    await panel.getByRole('button', {name: 'Stop Air Band Monitor'}).click();
+    await expect(tabs.getByRole('tab', {name: 'Air Band Monitor'})).toHaveCount(0);
+    const after = await (await request.get('/api/listen')).json();
+    expect(after.settings).toBe(null);
+    expect(after.channels[0].settings.mode).toBe('am');
+    await am.getByRole('button', {name: 'Stop channel'}).click();
+    await expect(amTab).toHaveCount(0);
 
     const {transmissions} = await (await request.get('/api/band-monitor')).json();
     const [first, second] = [...transmissions].reverse();
@@ -57,7 +79,7 @@ test('Band Monitor records overlapping demo AM and replays each carrier independ
     expect(transmissions.every(clip => !clip.incomplete && clip.duration_seconds > 1)).toBe(true);
 
     await page.reload();
-    await page.getByRole('button', {name: 'Band Monitor', exact: true}).click();
+    await selectMonitor(page);
     await panel.getByRole('button', {name: 'Open airband output', exact: true}).click();
     const output = page.getByRole('region', {name: 'Output', exact: true});
     const results = output.getByRole('region', {name: 'Output results'});
@@ -95,14 +117,16 @@ test('the monitored range follows the viewport and live state with the panel clo
     const waterfall = page.locator('#waterfall-rows');
     const marker = waterfall.locator('.band-monitor-waterfall-range');
     const plot = page.locator('#plot');
-    const bandToggle = page.getByRole('button', {name: 'Band Monitor', exact: true});
-    const panel = page.getByRole('complementary', {name: 'Band Monitor'});
     await expect(label).toHaveCount(0);
 
-    await bandToggle.click();
-    await panel.getByRole('button', {name: 'Start', exact: true}).click();
+    await page.getByRole('button', {name: 'Channel', exact: true}).click();
+    const panel = page.getByRole('complementary', {name: 'Channel controls'});
+    await panel.getByRole('button', {name: 'Add channel', exact: true}).click();
+    const editor = panel.getByRole('form', {name: 'New channel'});
+    await editor.getByLabel('Demodulator').selectOption({label: 'Air Band Monitor'});
+    await editor.getByRole('button', {name: 'Start channel'}).click();
     await expect(panel.getByText('Monitoring simulated airband')).toBeVisible();
-    await panel.getByRole('button', {name: 'Close Band Monitor'}).click();
+    await panel.getByRole('button', {name: 'Close channel controls'}).click();
     await expect(label).toContainText('117.975–137 MHz');
     await expect(marker).toHaveAttribute('data-start-edge', 'true');
     await expect(marker).toHaveAttribute('data-end-edge', 'true');
@@ -170,13 +194,12 @@ test('live markers replay the latest clip and autoplay stacks overlapping transm
   });
   try {
     await page.goto('/');
-    await page.getByRole('button', {name: 'Band Monitor', exact: true}).click();
-    const panel = page.getByRole('complementary', {name: 'Band Monitor'});
+    const panel = await selectMonitor(page);
     const autoplay = panel.getByRole('button', {name: 'Autoplay'});
     await autoplay.click();
     await expect(autoplay).toHaveAttribute('aria-pressed', 'true');
-    await panel.getByRole('button', {name: 'Start', exact: true}).click();
-    await panel.getByRole('button', {name: 'Close Band Monitor'}).click();
+    await panel.getByRole('button', {name: 'Start Air Band Monitor'}).click();
+    await panel.getByRole('button', {name: 'Close channel controls'}).click();
 
     const recording = page.locator('.band-frequency-line[data-recording="true"]');
     await expect(recording).toHaveCount(2, {timeout: 8000});
@@ -209,7 +232,7 @@ test('live markers replay the latest clip and autoplay stacks overlapping transm
     await expect(transcript).toBeVisible();
     await expect(reader.getByText('Low-confidence transcript', {exact: true})).toBeVisible();
     await expect(player).toHaveAttribute('src', urls[0]);
-    await page.getByRole('tab', {name: 'Band Monitor'}).click();
+    await page.getByRole('tab', {name: 'Channel'}).click();
     await expect(panel).toBeVisible();
 
     const clear = panel.getByRole('button', {name: 'Clear timeline'});
