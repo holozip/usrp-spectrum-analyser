@@ -21,7 +21,8 @@ UNIFIED_GAIN_ROM = REPO_ROOT / "src/firmware/rtl/control/unified_rx_gain.mem"
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--demo", action="store_true", help="use simulated RF data")
-    parser.add_argument("--device", default="type=b200,product=B210,num_recv_frames=128", help="UHD device arguments")
+    parser.add_argument("--device", default="type=b200,product=B210,num_recv_frames=512",
+                        help="UHD device arguments (default: %(default)s)")
     parser.add_argument("--rate", type=float, default=MAX_RATE, help="receive rate in MS/s (default: %(default)s)")
     parser.add_argument("--gain", type=float, default=35, help="receive gain in dB")
     parser.add_argument("--averages", type=int, default=DEFAULT_AVERAGES,
