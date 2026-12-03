@@ -151,10 +151,14 @@ def bookmark_focus(frequency, focus, value, bandwidth=None):
     return (start, start + span)
 
 
+class BookmarkConflict(ValueError):
+    pass
+
+
 class BookmarkAPI:
     """Mixin for BaseHTTPRequestHandler; store and receiver_state are injected."""
 
-    def bookmark_recalled(self, bookmark):
+    def bookmark_recalled(self, bookmark, focus):
         return {}
 
     def bookmark_json(self, status, value):
@@ -205,16 +209,18 @@ class BookmarkAPI:
                 with receiver.navigation_lock:
                     focus = bookmark_focus(bookmark["frequency_hz"], receiver.focus, value,
                                            bookmark["bandwidth_hz"])
+                    selection = self.bookmark_recalled(bookmark, focus)
                     receiver.focus = focus
                     receiver.navigation_revision += 1
                     revision = receiver.navigation_revision
-                    selection = self.bookmark_recalled(bookmark)
                 self.bookmark_json(200, {"bookmark": bookmark, "focus": focus,
                                          "navigation_revision": revision, **selection})
             else:
                 self.bookmark_json(404, {"error": "Unknown bookmark endpoint or method"})
         except KeyError:
             self.bookmark_json(404, {"error": "Bookmark not found"})
+        except BookmarkConflict as error:
+            self.bookmark_json(409, {"error": str(error)})
         except (ValueError, UnicodeError, OverflowError, RecursionError) as error:
             self.bookmark_json(400, {"error": str(error)})
         except sqlite3.Error:

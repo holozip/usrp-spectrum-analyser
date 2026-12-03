@@ -85,16 +85,21 @@ def measure_pair(timing, lower, upper):
             continue
         request_ticks = requests.get((lower, clock, address), ())
         data_ticks = data.get((lower, clock, address), ())
-        used = set()
+        used_requests = set()
+        response = 0
         for grant in grant_ticks:
             index = bisect_right(request_ticks, grant - GRANT_WINDOW[0]) - 1
-            if index < 0 or index in used or grant - request_ticks[index] > GRANT_WINDOW[1]:
+            earliest = bisect_left(request_ticks, grant - GRANT_WINDOW[1])
+            while index >= earliest and index in used_requests:
+                index -= 1
+            if index < earliest:
                 continue
             request = request_ticks[index]
-            used.add(index)
-            after_request = bisect_right(data_ticks, request)
-            response = data_ticks[after_request] if after_request < len(data_ticks) else None
-            closed = response is not None and grant < response <= request + DATA_DEADLINE
+            used_requests.add(index)
+            response = bisect_right(data_ticks, grant, lo=response)
+            closed = response < len(data_ticks) and data_ticks[response] <= request + DATA_DEADLINE
+            if closed:
+                response += 1
             matches.append((address, grant - request, closed))
     return matches
 

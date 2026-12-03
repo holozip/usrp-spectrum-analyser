@@ -16,14 +16,15 @@ export const MODES = {
   telemetry: {label: 'Telemetry · VHF pulse packets', width: 20000, min: 10000, max: 25000},
   vhf_qpsk: {label: 'Orbit LN · VHF QPSK / 64-QAM', width: 12500, min: 12500, max: 25000},
   [AIRBAND_MODE]: {label: AIRBAND_TITLE, width: airbandWidth, min: airbandWidth, max: airbandWidth},
-  iq: {label: 'IQ · Complex samples', width: 25000, min: 1000, max: 40000},
-  iq_wide: {label: 'Wide IQ · 480 kS/s', width: 320000, min: 280000, max: 400000},
+  iq: {label: 'IQ · Complex samples', width: 25000, min: 1000, max: 400000},
   dab: {label: 'DAB / DAB+ · Digital radio', width: 1640000, min: 1640000, max: 1640000},
   iq_dab: {label: 'DAB IQ · 2.048 MS/s', width: 1640000, min: 1640000, max: 1640000},
 };
 
+const legacyWideIq = {width: 320000, min: 280000, max: MODES.iq.max};
+
 export function isIqMode(mode) {
-  return ['iq', 'iq_wide', 'iq_dab'].includes(mode);
+  return mode === 'iq' || mode === 'iq_dab';
 }
 
 export function isAudioMode(mode) {
@@ -57,9 +58,9 @@ export function snapFrequency(frequency, {min, max, step}) {
 export function defaultChannelSetting(frequency, mode, bandwidth) {
   frequency ??= 98100000;
   mode ??= frequency >= 87500000 && frequency <= 108000000 ? 'wfm' : 'nfm';
-  const preset = MODES[mode];
+  const preset = mode === 'iq_wide' ? legacyWideIq : MODES[mode];
   const filter = Math.round(bandwidth);
-  return {frequency_hz: Math.round(frequency), mode,
+  return {frequency_hz: Math.round(frequency), mode: mode === 'iq_wide' ? 'iq' : mode,
     filter_hz: filter >= preset.min && filter <= preset.max ? filter : preset.width,
     squelch_dbfs: null, deemphasis_us: 50};
 }
@@ -71,7 +72,7 @@ export function bookmarkChannelSetting(bookmark) {
       : ['fm stereo', 'wfm stereo', 'broadcast fm stereo', 'wfm_st'].includes(label) ? 'wfm_stereo'
       : ['pocsag', 'flex', 'pocsag / flex'].includes(label) ? 'pager'
       : isLegacyOrbitMode(label) || ['orbit ln', 'vhf qpsk'].includes(label) ? 'vhf_qpsk'
-      : label !== AIRBAND_MODE && Object.hasOwn(MODES, label) ? label : undefined;
+      : label === 'iq_wide' || (label !== AIRBAND_MODE && Object.hasOwn(MODES, label)) ? label : undefined;
   return defaultChannelSetting(bookmark.frequency_hz, mode, bookmark.bandwidth_hz);
 }
 

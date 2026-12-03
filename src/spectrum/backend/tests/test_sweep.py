@@ -1,11 +1,55 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import numpy as np
 
+from src.spectrum.backend.fpga_sweep import BandSweep
 from src.spectrum.backend.sweep import Sweep
 from src.spectrum.backend.sweep_plan import FFT_SIZE, HIGH, LOW, continuous_plan, fixed_tuning_spans
+
+
+class FpgaSweepTests(unittest.TestCase):
+    @patch("src.spectrum.backend.fpga_sweep.FastLock")
+    def test_reduced_clock_uses_uhd_polling_and_return_to_base_checks_mailbox_again(self, fast_lock):
+        receiver = Mock(rate=56e6, bandwidth=56e6, base_clock=56e6, master_clock=56e6)
+        receiver.tune.side_effect = lambda center: center
+
+        def change_clock(clock, _rate):
+            receiver.master_clock = clock
+
+        receiver.change_clock.side_effect = change_clock
+        control = fast_lock.return_value
+        control.calibration_status.side_effect = [(7, 0, False), (0, 0, False), (1, 4_664_000, False)]
+        sweep = BandSweep(receiver, np.array([290e6]))
+        operations = Mock()
+        operations.attach_mock(receiver, "receiver")
+        operations.attach_mock(control, "control")
+
+        sweep.change_clock(40e6, 40e6)
+        self.assertEqual(sweep.tune_continuous(290e6), 290e6)
+        sweep.change_clock(48e6, 48e6)
+        sweep.change_clock(56e6, 28e6)
+        self.assertEqual(sweep.tune_continuous(300e6), 300e6)
+
+        self.assertEqual(operations.mock_calls, [
+            call.control.leave(), call.control.calibration_polling(False), call.receiver.change_clock(40e6, 40e6),
+            call.control.leave(), call.receiver.tune(290e6),
+            call.control.leave(), call.receiver.change_clock(48e6, 48e6),
+            call.control.leave(), call.receiver.change_clock(56e6, 28e6),
+            call.control.calibration_polling(True), call.control.calibration_status(),
+            call.control.leave(), call.receiver.tune(300e6), call.control.calibration_status(),
+        ])
+        self.assertEqual(sweep.calibration_count, 1)
+
+    @patch("src.spectrum.backend.fpga_sweep.FastLock")
+    def test_base_clock_reports_a_firmware_calibration_timeout(self, fast_lock):
+        receiver = Mock(rate=56e6, bandwidth=56e6, base_clock=56e6, master_clock=56e6)
+        receiver.tune.side_effect = lambda center: center
+        fast_lock.return_value.calibration_status.side_effect = [(0, 0, False), (1, 5_000_000, True)]
+        sweep = BandSweep(receiver, np.array([290e6]))
+        with self.assertRaisesRegex(RuntimeError, r"timed out after 50\.00 ms at 290\.000 MHz"):
+            sweep.tune_continuous(290e6)
 
 
 class ContinuousSweepTests(unittest.TestCase):

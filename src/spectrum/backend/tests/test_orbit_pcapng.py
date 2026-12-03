@@ -1,9 +1,13 @@
 from datetime import datetime, timedelta, timezone
+from fcntl import LOCK_EX, flock
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
+import selectors
 import struct
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import threading
 from types import SimpleNamespace
@@ -35,6 +39,67 @@ def read_blocks(data):
 
 
 class OrbitCaptureTests(unittest.TestCase):
+    def test_sigterm_finalizes_the_queued_recording(self):
+        # Run the actual server entry point with a recorder and deterministic frames.
+        code = """
+from pathlib import Path
+from types import SimpleNamespace
+import sys
+from src.spectrum.backend import server
+from src.spectrum.backend.orbit_recording import OrbitRecording
+from src.spectrum.backend.tests.test_orbit_pcapng import CONTROL, FREQUENCY
+
+recording = OrbitRecording(Path(sys.argv.pop(1)))
+recording.start(FREQUENCY)
+recording.append({**CONTROL, 'frequency_hz': FREQUENCY, 'id': 1, 'received_at': '2026-01-01T00:00:00+00:00'})
+server.Sweep = lambda *args, **kwargs: SimpleNamespace(listening=SimpleNamespace(orbit_recording=recording))
+server.main()
+"""
+        with TemporaryDirectory() as folder, subprocess.Popen(
+                [sys.executable, "-c", code, folder, "--demo", "--port", "0", "--bookmarks-file", ":memory:"],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process, selectors.DefaultSelector() as selector:
+            try:
+                selector.register(process.stdout, selectors.EVENT_READ)
+                self.assertTrue(selector.select(timeout=10), "Receiver did not start")
+                self.assertIn(b"Spectrum dashboard:", process.stdout.readline())
+                process.terminate()
+                output, _ = process.communicate(timeout=10)
+                self.assertEqual(process.returncode, 0, output)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+            directory = Path(folder)
+            self.assertEqual(list(directory.glob("*.part")), [])
+            recording = OrbitRecording(directory)
+            self.assertEqual(recording.snapshot()["status"], "saved")
+            self.assertEqual([kind for kind, _ in read_blocks(recording.saved_path().read_bytes())], [0x0A0D0D0A, 1, 1, 1, 6])
+
+    def test_recovery_trims_incomplete_blocks_and_leaves_locked_or_invalid_files_alone(self):
+        with TemporaryDirectory() as folder:
+            directory = Path(folder)
+            packet = frame_blocks({**CONTROL, "frequency_hz": FREQUENCY, "id": 1,
+                                   "received_at": "2026-01-01T00:00:00+00:00"})
+            complete = capture_header([FREQUENCY]) + packet
+            invalid = directory / "orbit-0.part"
+            invalid.write_bytes(complete[:21])
+            saved = directory / "orbit-1.pcapng"
+            saved.write_bytes(complete)
+            interrupted = directory / "orbit-2.part"
+            interrupted.write_bytes(complete + packet[:-3])
+            active = directory / "orbit-3.part"
+            with active.open("wb") as writer:
+                flock(writer, LOCK_EX)
+                writer.write(complete)
+                writer.flush()
+                recording = OrbitRecording(directory)
+                self.assertEqual(recording.saved_path(), interrupted.with_suffix(".recovered.pcapng"))
+                self.assertEqual(recording.saved_path().read_bytes(), complete)
+                self.assertEqual(recording.snapshot()["status"], "saved")
+                self.assertFalse(interrupted.exists())
+                self.assertEqual(invalid.read_bytes(), complete[:21])
+                self.assertEqual(active.read_bytes(), complete)
+                self.assertEqual(saved.read_bytes(), complete)
+
     def test_failed_recording_keeps_the_last_complete_file(self):
         with TemporaryDirectory() as folder:
             directory = Path(folder)
@@ -196,6 +261,19 @@ class OrbitCaptureTests(unittest.TestCase):
             self.assertEqual(extract_timing(read_captures([path, duplicate])), timing)
         self.assertEqual(measure_pair(timing, lower, upper), [("1234", 3600, True)])
         self.assertEqual(measure_pair(timing, lower, upper - 125_000), [])
+
+    def test_timing_walks_back_to_unused_requests_and_uses_only_post_grant_data(self):
+        lower, upper = 143_782_300, 154_782_300
+        request = lower, "clock", "1234"
+        grant = upper, "clock", "1234"
+        ticks = 240  # samples per millisecond
+        timing = ({request: [0, 8 * ticks]}, {grant: [18 * ticks, 20 * ticks]},
+                  {request: [4 * ticks, 21 * ticks, 22 * ticks]})
+        self.assertEqual(measure_pair(timing, lower, upper), [("1234", 10 * ticks, True), ("1234", 20 * ticks, True)])
+        timing[2][request].pop()
+        self.assertEqual(measure_pair(timing, lower, upper), [("1234", 10 * ticks, True), ("1234", 20 * ticks, False)])
+        timing[1][grant] = [18 * ticks, 41 * ticks]
+        self.assertEqual(measure_pair(timing, lower, upper), [("1234", 10 * ticks, True)])
 
     def test_capture_preserves_radio_bytes_and_associated_ethernet(self):
         ethernet = bytes.fromhex("00C06900D15C00063D0000020020") + bytes(32)

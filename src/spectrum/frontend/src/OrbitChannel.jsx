@@ -165,7 +165,8 @@ export function OrbitCapture({capture, revision, orbitGeneration, carriers = [],
       </button>}
     </div>
     {status !== 'idle' && status !== 'error' && <p>
-      {recording ? 'Recording' : stopping ? 'Saving capture…' : 'Capture saved'}
+      {recording ? 'Recording' : stopping ? 'Saving capture…'
+        : filename?.endsWith('.recovered.pcapng') ? 'Partial capture recovered' : 'Capture saved'}
       {count != null && !stopping && ` · ${count.toLocaleString()} ${count === 1 ? 'record' : 'records'}`}
     </p>}
     {filename && <div className="orbit-capture-file" title={filename}>{live && 'Previous capture · '}{filename}</div>}

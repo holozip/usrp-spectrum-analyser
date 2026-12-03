@@ -68,6 +68,8 @@ from 1 through 56,000,000 Hz. Ranges are shifted inside the supported band at
 its edges. An active channel follows a recalled bookmark once its full passband
 is captured. Recall prepares an inactive channel without starting it. The
 selected `bookmark_channel` and `navigation_revision` appear in `/api/sweep`.
+An Orbit recall keeps the primary channel's additional Orbit carriers. A
+conflicting tune returns 409 before changing the listening or navigation state.
 Ordinary chart gestures do not increment that navigation revision. The
 sidebar refreshes shared bookmark records while open; no browser storage is
 the source of truth. Repeated recalls intentionally navigate again.
@@ -154,9 +156,9 @@ outside the running capture.
 | Method | Route | Contract |
 | --- | --- | --- |
 | GET | `/api/listen` | Returns the primary channel's settings and measurements, the shared continuous `capture`, and `channels` with the ID, settings, revision, measurements, and stream format of each independently added channel. Measurements are `null` when unavailable. This state also appears as `listen` in `/api/sweep`. |
-| POST | `/api/listen` | Activate or change the primary channel. Send JSON `null` to stop the primary, or `{"stop":"full"}` to stop all channels and resume the full sweep. Returns the listening state and `survey_focus`. |
+| POST | `/api/listen` | Activate or change the primary channel. Wrap edits as `{"settings":{…},"revision":123}` to reject stale changes with 409. Send JSON `null` to stop the primary, or `{"stop":"full"}` to stop all channels and any Air Band Monitor session, and resume the full sweep. Returns the listening state and `survey_focus`. |
 | GET | `/api/listen/audio` | Stream framed signed 16-bit little-endian PCM at 48 kHz. The `X-Audio-Channels` response header is `1` for mono or `2` for interleaved left/right stereo. Requires an active audio mode. |
-| GET | `/api/listen/iq` | Stream framed complex float32, interleaved little-endian I then Q. `X-IQ-Rate-Hz` is 48000 for `iq`, 480000 for `iq_wide`, or 2048000 for `iq_dab`. |
+| GET | `/api/listen/iq` | Stream framed complex float32, interleaved little-endian I then Q. `X-IQ-Rate-Hz` gives the sample rate in samples per second. |
 | POST | `/api/listen/channels` | Add a channel. Send the same settings object as for the primary channel. |
 | POST | `/api/listen/channels/{id}` | Update or stop one added channel with `{"settings":{…},"revision":123}`. Use `"settings":null` to stop it. |
 | GET | `/api/listen/channels/{id}/audio`, `/api/listen/channels/{id}/iq` | Stream the added channel in the same format as the primary stream. |
@@ -173,9 +175,13 @@ outside the running capture.
 | GET | `/api/listen/orbit-ln.lua` | Download the Lua definitions for the Orbit radio and PHY interfaces. |
 
 `frequency_hz` is an integer in 70 MHz–6 GHz. It marks the carrier edge for
-`usb` and `lsb` and the filter centre for `nfm`, `wfm`, `wfm_stereo`, `am`, `acars`, `pager`, `telemetry`, `vhf_qpsk`, `iq`, `iq_wide`, `dab` and `iq_dab`.
+`usb` and `lsb` and the filter centre for `nfm`, `wfm`, `wfm_stereo`, `am`, `acars`, `pager`, `telemetry`, `vhf_qpsk`, `iq`, `dab` and `iq_dab`.
 `filter_hz` is an optional integer. Defaults are 2,700 Hz for USB and LSB,
-12,500 Hz for NFM and Orbit LN, 200,000 Hz for WFM mono, 220,000 Hz for WFM Stereo, 10,000 Hz for AM and ACARS, 20,000 Hz for Pager and Telemetry, 25,000 Hz for IQ, and 320,000 Hz for Wide IQ.
+12,500 Hz for NFM and Orbit LN, 200,000 Hz for WFM mono, 220,000 Hz for WFM Stereo, 10,000 Hz for AM and ACARS, 20,000 Hz for Pager and Telemetry, and 25,000 Hz for IQ.
+`iq` accepts filters from 1,000 to 400,000 Hz. It streams at 48,000 samples/s
+through 40,000 Hz and at 480,000 samples/s above that. Legacy `iq_wide` requests
+and bookmarks resolve to `iq` with the same 280,000–400,000 Hz filter range
+and 320,000 Hz default.
 `dab` and `iq_dab` use a fixed 1,640,000 Hz filter tuned to the exact DAB
 block centre. `dab` produces 48 kHz stereo PCM, duplicating mono, with
 `X-Audio-Buffer-Ms: 240` to accommodate OFDM/audio superframe bursts. Its `dab`
@@ -187,8 +193,9 @@ decoded since selection). It is `null` before a component is available and
 clears on station changes. `station_logo` similarly contains its content
 `id`, `width`, and `height` once a matched SPI logo is assembled, or `null`.
 Image bytes are served separately so sweep polling never carries an image.
-Station
-changes leave the RF tune and channel revision intact. `iq_dab` only streams IQ.
+Station changes leave the RF tune and channel revision intact. `iq_dab`
+streams IQ at 2,048,000 samples/s.
+
 `squelch_dbfs` is an integer from −140 to 0 or `null` for off. FM audio accepts
 `deemphasis_us` of 50 (default) or 75. An acknowledged `revision` is applied
 when it matches `applied_revision`. Errors use `{"error":"…"}`.
@@ -211,8 +218,8 @@ sample count, in that order. An audio sample frame uses two bytes in mono or
 four in stereo. An IQ sample uses eight bytes. A new epoch, a sequence gap,
 or a new sequence with zero samples signals a discontinuity. A repeated
 zero-sample frame is a heartbeat. HTTP reads may split or combine frames.
-The stream ends when the channel stops or its format changes. Stereo fallback
-keeps two audio channels and sends the same mono signal to both.
+The stream ends when the channel stops or its format changes. Reconnect to the
+same IQ URL after a rate change. Stereo fallback sends mono on both channels.
 
 ACARS decodes the 2,400 bit/s AM-MSK waveform and accepts blocks that pass
 character parity and the block checksum. Squelch applies to audio modes.
@@ -432,6 +439,9 @@ recording active. Changing an Orbit tune or the Orbit channel list finalizes
 the recording. An included channel writes records while it receives eligible
 frames within the IQ capture. Files are saved in
 `${XDG_DATA_HOME:-$HOME/.local/share}/usrp-spectrum-analyser/captures`.
+Normal shutdown, including SIGTERM, finalizes the recording. After an abrupt
+exit, the next receiver start recovers complete PCAPNG blocks from an interrupted
+recording as `*.recovered.pcapng`. The panel marks a recovered file as partial.
 The panel opens or downloads the latest saved file and links to the Lua
 definitions. **Open in Wireshark** launches Wireshark with that dissector on the
 receiver desktop. **Download PCAPNG** is available for other machines.
@@ -468,9 +478,9 @@ Sort by timestamp to compare when their syncs occurred.
 
 For a six-carrier capture, run `python3 -m scripts.orbit_link_timing capture.pcapng`
 from the repository root. It checks all nine lower/upper combinations for
-requests and grants with the same link ID and clock start. It counts grants
-8–40 ms after a request, and counts subsequent remote data within 50 ms of
-the request separately.
+requests and grants with the same link ID and clock start. It matches each
+grant to the nearest unmatched request 8–40 ms earlier. It counts a remote
+data response once, after its matched grant and within 50 ms of the request.
 Pass several capture paths to aggregate matched exchanges. Duplicate decoded
 observations at the same frequency and sample on the same clock count once.
 

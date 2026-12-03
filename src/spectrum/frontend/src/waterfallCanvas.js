@@ -96,7 +96,7 @@ export function createWaterfallCanvas(canvas, container, onSignalAvailability) {
   }
 
   function addCapture(frame, data, captureFocus, frozen) {
-    if (!frame?.number) return;
+    if (!frame?.number) return false;
     const {low, high, dataLow, dataHigh, leg, values} = data;
     const key = [low, high, dataLow, dataHigh, frame.antenna, frame.gain, frame.fft_averages, leg].join('/');
     const {height} = canvas;
@@ -108,7 +108,7 @@ export function createWaterfallCanvas(canvas, container, onSignalAvailability) {
     }
     if (!values.length || frozen || !sameRange(frame.capture_focus, captureFocus) || lastFrame === frame.number) {
       if (!count) updateSignalAvailability(false);
-      return;
+      return false;
     }
 
     const binsPerHz = values.length / (dataHigh - dataLow);
@@ -136,6 +136,7 @@ export function createWaterfallCanvas(canvas, container, onSignalAvailability) {
     context.putImageData(newestRow, 0, 0);
     lastFrame = frame.number;
     updateSignalAvailability(powers.some(Number.isFinite));
+    return hasSignal;
   }
 
   return {resize, setLimits, addCapture, signalLevels};

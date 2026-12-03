@@ -42,7 +42,7 @@ export function useChannelReceiver(receiverState, confirmSetting, surveyView, re
   const center = surveyView ? (surveyView[0] + surveyView[1]) / 2 : undefined;
   const initial = state?.settings ?? lastSelection ?? defaultChannelSetting(center);
   const overrides = edits?.revision === revision ? edits?.fields : undefined;
-  const draft = (active && liveEdit?.draft) || {...initial, ...overrides};
+  const draft = (active && liveEdit?.revision === revision && liveEdit?.draft) || {...initial, ...overrides};
   const selection = settingsFromDraft(draft);
   const extras = state?.channels ?? [];
   const canUseAirband = bandAvailable && Array.isArray(state?.additional_channels)
@@ -78,7 +78,7 @@ export function useChannelReceiver(receiverState, confirmSetting, surveyView, re
 
   function edit(fields, delay = 250) {
     if (active) {
-      setLiveEdit({draft: {...draft, ...fields}, delay});
+      setLiveEdit({draft: {...draft, ...fields}, delay, revision});
       setError(null);
       return;
     }
@@ -150,7 +150,7 @@ export function useChannelReceiver(receiverState, confirmSetting, surveyView, re
     setAudio(null);
   }
 
-  async function configure(settings, playAudio = false, additionalChannels) {
+  async function configure(settings, playAudio = false, {additionalChannels, expectedRevision} = {}) {
     if (sending.current) return null;
     sending.current = true;
     setPending(true);
@@ -159,8 +159,10 @@ export function useChannelReceiver(receiverState, confirmSetting, surveyView, re
     output?.reset(Infinity);
     if (output) setAudio('Buffering audio…');
     try {
-      const result = await writeChannelSetting(additionalChannels === undefined ? settings
-        : {settings, additional_channels: additionalChannels, revision});
+      const result = await writeChannelSetting(expectedRevision === undefined ? settings : {
+        settings, revision: expectedRevision,
+        ...(additionalChannels === undefined ? {} : {additional_channels: additionalChannels}),
+      });
       confirmSetting('listen', result);
       if (result.settings) setLastSelection(result.settings);
       if (!result.settings) setLiveEdit(null);
@@ -255,21 +257,35 @@ export function useChannelReceiver(receiverState, confirmSetting, surveyView, re
 
   const applyLiveEdit = useEffectEvent(async editToApply => {
     const settings = settingsFromDraft(editToApply.draft);
-    if (!state?.settings || !validSettings(settings)) return;
+    if (!state?.settings || editToApply.revision !== revision || !validSettings(settings)) return;
     const airband = settings.mode === AIRBAND_MODE;
     const ready = airband ? canUseAirband : fitsCapture(settings, capture);
     if (!ready) return;
     const unchanged = Object.keys(settings).every(field => settings[field] === state.settings[field]);
-    const result = unchanged && !state.error ? true : await changeChannel(settings, () => configure(settings));
-    setLiveEdit(current => current !== editToApply || result === null ? current : result ? null : {...current, failed: true});
+    const result = unchanged && !state.error ? true : await changeChannel(settings,
+      () => configure(settings, false, {expectedRevision: editToApply.revision}));
+    setLiveEdit(current => {
+      if (result === null) return current;
+      if (current === editToApply) return result ? null : {...current, failed: true};
+      if (result?.revision !== undefined && current?.revision === editToApply.revision) {
+        return {...current, revision: result.revision};
+      }
+      return current;
+    });
   });
 
   const [captureLow, captureHigh] = capture?.window ?? [];
   useEffect(() => {
-    if (!active || !liveEdit || liveEdit.failed || pending) return;
+    if (!active || !liveEdit || pending) return;
+    if (liveEdit.revision !== revision) {
+      setLiveEdit(null);
+      setError('The channel selection changed. Apply the change again.');
+      return;
+    }
+    if (liveEdit.failed) return;
     const timer = setTimeout(() => void applyLiveEdit(liveEdit), liveEdit.delay);
     return () => clearTimeout(timer);
-  }, [active, liveEdit, pending, captureLow, captureHigh, canUseAirband]);
+  }, [active, liveEdit, pending, revision, captureLow, captureHigh, canUseAirband]);
 
   function tuneAt(frequency) {
     if (selectedTab === NEW_CHANNEL_TAB) {
@@ -311,7 +327,7 @@ export function useChannelReceiver(receiverState, confirmSetting, surveyView, re
     }
     const next = {...marker.settings, frequency_hz};
     if (marker.channel) return configureExtra(next, marker.channel);
-    const result = await configure(next);
+    const result = await configure(next, false, {expectedRevision: revision});
     if (result) setLiveEdit(null);
     return result;
   }
@@ -324,7 +340,7 @@ export function useChannelReceiver(receiverState, confirmSetting, surveyView, re
   return {selection, active, hasActive: active || extras.length > 0, state, capture, pending, error, configure,
     configureExtra, configureOrbitPeer, tuneAt, tuneMarker, volume, audio, draft, edit, channels, tabs, markers, selectedTab, selectTab,
     newDraft, addChannel, editNew, finishAdding, closeChannelTab,
-    setOrbitChannels: (primary, channels) => configure(primary, false, channels),
+    setOrbitChannels: (primary, channels) => configure(primary, false, {additionalChannels: channels, expectedRevision: revision}),
     selectBookmark, selectBookmarkTab,
     play: () => void openAudio()?.play(), pause: pauseAudio,
     changeVolume(value) {

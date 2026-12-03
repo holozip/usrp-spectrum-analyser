@@ -10,7 +10,7 @@ const COLOR_SPAN = MAX_COLOR - MIN_COLOR;
 const AUTO_HEADROOM = 3;
 const MIN_AUTO_SPAN = 12;
 
-function ColorRange({limits, setLimits, autoRange, canAutoRange}) {
+function ColorRange({limits, setLimits, autoRange, toggleAutoRange, canAutoRange}) {
   const track = useRef(null);
   const lowerInput = useRef(null);
   const upperInput = useRef(null);
@@ -56,8 +56,8 @@ function ColorRange({limits, setLimits, autoRange, canAutoRange}) {
         />
       </div>
       <span><output id="waterfall-high-value" htmlFor="waterfall-high" aria-live="off">{label(high)}</output> dBFS</span>
-      <button type="button" onClick={autoRange} disabled={!canAutoRange}
-        title="Set color limits from the noise floor and strongest peak">Auto range</button>
+      <button type="button" onClick={toggleAutoRange} aria-pressed={autoRange} disabled={!canAutoRange && !autoRange}
+        title="Fit color limits to the noise floor and strongest peak after zooming or retuning">Auto range</button>
     </div>
   );
 }
@@ -66,11 +66,15 @@ export function Waterfall({shown, data, view, frozen, gestures, channel, tuning,
   const canvas = useRef(null);
   const rows = useRef(null);
   const renderer = useRef(null);
+  const fittedRange = useRef(null);
   const [limits, setLimits] = useState([-115, -35]);
+  const [autoRange, setAutoRange] = useState(false);
   const [canAutoRange, setCanAutoRange] = useState(false);
   const [size, setSize] = useState({width: 0, height: 0});
   const [low, high] = limits;
   const passbands = channelPassbands(channel, data.low, data.high);
+  const rangeKey = [data.low, data.high, data.dataLow, data.dataHigh, data.leg,
+    ...channel.map(settings => settings.frequency_hz)].join('/');
 
   useLayoutEffect(() => {
     const container = rows.current;
@@ -99,16 +103,27 @@ export function Waterfall({shown, data, view, frozen, gestures, channel, tuning,
   useLayoutEffect(() => {
     // Band Monitor pins acquisition while the user moves the displayed window.
     const captureFocus = monitored && shown?.continuous ? [monitored.start, monitored.end] : view;
-    renderer.current.addCapture(shown, data, captureFocus, frozen);
-  }, [shown, data, view, frozen, monitored]);
+    const drawing = renderer.current;
+    const receivedSignal = drawing.addCapture(shown, data, captureFocus, frozen);
+    if (!autoRange) {
+      fittedRange.current = null;
+      return;
+    }
 
-  function autoRange() {
-    const signal = renderer.current.signalLevels();
+    // Fit the existing row when enabled, then wait for a valid new row after each change.
+    if (fittedRange.current === rangeKey || (fittedRange.current !== null && !receivedSignal)) return;
+    const signal = drawing.signalLevels();
     if (!signal) return;
     const {noiseFloor, peak} = signal;
     const bottom = clamp(Math.floor(noiseFloor - AUTO_HEADROOM), MIN_COLOR, MAX_COLOR - MIN_AUTO_SPAN);
     const top = clamp(Math.ceil(peak + AUTO_HEADROOM), bottom + MIN_AUTO_SPAN, MAX_COLOR);
     setLimits([bottom, top]);
+    fittedRange.current = rangeKey;
+  }, [shown, data, view, frozen, monitored, autoRange, rangeKey]);
+
+  function setManualLimits(nextLimits) {
+    setAutoRange(false);
+    setLimits(nextLimits);
   }
 
   useChartWheel(canvas, event => gestures.wheel(event, false));
@@ -117,7 +132,8 @@ export function Waterfall({shown, data, view, frozen, gestures, channel, tuning,
     <div id="waterfall-panel">
       <div id="waterfall-label">
         <span>Waterfall · newest at top</span>
-        <ColorRange limits={limits} setLimits={setLimits} autoRange={autoRange} canAutoRange={canAutoRange} />
+        <ColorRange limits={limits} setLimits={setManualLimits} autoRange={autoRange}
+          toggleAutoRange={() => setAutoRange(!autoRange)} canAutoRange={canAutoRange} />
       </div>
       <div id="waterfall-rows" ref={rows}>
         <canvas

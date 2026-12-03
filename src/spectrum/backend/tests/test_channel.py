@@ -196,7 +196,7 @@ class ChannelDspTests(unittest.TestCase):
         time = np.arange(rate // 20) / rate
         mixed = sum(level * np.exp(2j * np.pi * (offset + tone) * time)
                     for tone, level in ((-125_000, 0.04), (0, 0.04), (125_000, 0.04), (355_000, 0.4)))
-        decoder = ChannelDemodulator(rate, offset, "iq_wide", 320_000, 50)
+        decoder = ChannelDemodulator(rate, offset, "iq", 320_000, 50)
         chunks = np.array_split(mixed.astype(np.complex64), 7)
         samples = np.concatenate([decoder.process(chunk)[0] for chunk in chunks])
         self.assertEqual(samples.dtype, np.dtype("complex64"))
@@ -452,6 +452,8 @@ class ListenStateTests(unittest.TestCase):
         unknown = bookmark_tune({**bookmark, "frequency_hz": 98_100_000,
                                  "modulation": "FM?", "bandwidth_hz": 3_000})
         self.assertEqual((unknown.mode, unknown.filter_hz), ("wfm", 200_000))
+        wide_iq = bookmark_tune({**bookmark, "modulation": "iq_wide", "bandwidth_hz": 350_000})
+        self.assertEqual((wide_iq.mode, wide_iq.filter_hz, wide_iq.iq_rate_hz), ("iq", 350_000, 480_000))
 
         listening = Listening()
         bounds = 70_000_000, 6_000_000_000
@@ -496,6 +498,26 @@ class ListenStateTests(unittest.TestCase):
         self.assertEqual(listening.snapshot()["settings"]["frequency_hz"], second.frequency_hz)
         self.assertIsNone(listening.configure(None, focus)["settings"])
         self.assertIs(listening.capture, capture)
+
+    def test_iq_bandwidth_selects_sample_rate_and_ends_streams_on_rate_changes(self):
+        listening = Listening()
+        focus = (154_000_000, 155_000_000)
+        listening.set_capture(IQCapture(154_500_000, 1_200_000, focus, focus))
+        bounds = (70_000_000, 6_000_000_000)
+        settings = {"mode": "iq", "frequency_hz": 154_500_000}
+        narrow = validate_tune({**settings, "filter_hz": 40_000}, *bounds)
+        wide = validate_tune({**settings, "filter_hz": 40_001}, *bounds)
+        legacy = validate_tune({**settings, "mode": "iq_wide"}, *bounds)
+        self.assertEqual((legacy.mode, legacy.filter_hz, legacy.iq_rate_hz), ("iq", 320_000, 480_000))
+
+        before = listening.configure(narrow, focus)
+        after = listening.configure(wide, focus)
+        self.assertEqual(before["iq_rate_hz"], 48_000)
+        self.assertEqual(after["iq_rate_hz"], 480_000)
+        self.assertEqual(after["settings"]["mode"], "iq")
+        self.assertEqual(after["capture"], before["capture"])
+        self.assertEqual(listening.stopped_epoch, after["audio_epoch"])
+        listening.stream(lambda _packet: self.fail("The old IQ stream must end"), before["audio_epoch"], 8)
 
     def test_rejects_filters_and_modes_outside_supported_ranges(self):
         bounds = 70_000_000, 6_000_000_000

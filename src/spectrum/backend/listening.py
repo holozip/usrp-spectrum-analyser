@@ -11,12 +11,11 @@ import numpy as np
 from .band_monitor import AIRBAND_MODE, AIRBAND_PRESET, AIRBAND_RANGE
 from .bookmarks import default_bookmark_path
 from .demodulation import (
-    AUDIO_RATE, BROADCAST_FM_MODES, CHANNEL_MODES, IQ_RATES, ChannelDemodulator,
-    FrequencyTranslatedDecimator, signal,
+    AUDIO_RATE, BROADCAST_FM_MODES, ChannelDemodulator, FrequencyTranslatedDecimator, signal,
 )
 from .demodulators.acars import AcarsDecoder
 from .demodulators.dab import DabReceiver, available as dab_available
-from .demodulators.modes import DAB_MODES
+from .demodulators.modes import DAB_IQ_RATE, DAB_MODES, channel_filter_preset, iq_output_rate
 from .demodulators.orbit.mac import orbit_mac_role, orbit_peer
 from .demodulators.orbit.receiver import OrbitReceiver
 from .demodulators.pager import PAGING_SETUP, PagingDecoder
@@ -49,7 +48,9 @@ class Tune:
 
     @property
     def iq_rate_hz(self):
-        return IQ_RATES.get(self.mode)
+        if self.mode == "iq":
+            return iq_output_rate(self.filter_hz)
+        return DAB_IQ_RATE if self.mode == "iq_dab" else None
 
     @property
     def sample_size(self):
@@ -114,12 +115,15 @@ def bookmark_tune(bookmark):
         label = "pager"
     elif label in ("orbit_ln", "orbit_duplex"):
         label = "vhf_qpsk"
-    mode = label if label in CHANNEL_MODES else "wfm" if 87.5e6 <= frequency <= 108e6 else "nfm"
-    preset = CHANNEL_MODES[mode]
+    mode = label
+    preset = channel_filter_preset(mode)
+    if preset is None:
+        mode = "wfm" if 87.5e6 <= frequency <= 108e6 else "nfm"
+        preset = channel_filter_preset(mode)
     width = round(bookmark["bandwidth_hz"] or 0)
     if not preset["min"] <= width <= preset["max"]:
         width = preset["default"]
-    return Tune(frequency, mode, width, None, 50)
+    return Tune(frequency, "iq" if mode == "iq_wide" else mode, width, None, 50)
 
 
 def validate_tune(value, low, high):
@@ -137,9 +141,9 @@ def validate_tune(value, low, high):
                 or low > AIRBAND_RANGE[0] or high < AIRBAND_RANGE[1]):
             raise ValueError("Air Band Monitor uses the fixed 117.975–137 MHz passband.")
         return AIRBAND_TUNE
-    if not isinstance(mode, str) or mode not in CHANNEL_MODES:
+    preset = channel_filter_preset(mode) if isinstance(mode, str) else None
+    if preset is None:
         raise ValueError("Choose a supported channel mode")
-    preset = CHANNEL_MODES[mode]
     width = value.get("filter_hz", preset["default"])
     if type(width) is not int or not preset["min"] <= width <= preset["max"]:
         raise ValueError(f"Choose a filter width from {preset['min']} to {preset['max']} Hz for {mode.upper()}")
@@ -152,7 +156,7 @@ def validate_tune(value, low, high):
     deemphasis = value.get("deemphasis_us", 50)
     if type(deemphasis) is not int or deemphasis not in (50, 75):
         raise ValueError("FM de-emphasis must be 50 or 75 µs")
-    request = Tune(frequency, mode, width, squelch, deemphasis)
+    request = Tune(frequency, "iq" if mode == "iq_wide" else mode, width, squelch, deemphasis)
     if request.edges[0] < low or request.edges[1] > high:
         raise ValueError("The entire channel must fit within 70 MHz–6 GHz")
     return request
@@ -344,6 +348,8 @@ class Listening:
             for channel in self.sessions():
                 channel._set_request(None)
             self.extra_channels.clear()
+            if self.band_monitor is not None and self.band_monitor.session is not None:
+                self.band_monitor.configure(None)
             return self.snapshot()
 
     def stop_airband(self):
@@ -441,15 +447,14 @@ class Listening:
             self._set_request(request, additional_channels)
             return self.snapshot()
 
-    def recall(self, preset, low, high):
+    def recall(self, preset, low, high, *, focus=None):
         with self.condition:
             start, stop = preset.edges
             supported = preset.mode != "pager" or self.paging_binary is not None
             if self.request is not None and supported and low <= start and stop <= high:
-                # The bookmark has already requested its survey focus. The tap
-                # will wait for samples that cover the newly selected channel.
-                self._set_request(replace(preset, squelch_dbfs=self.request.squelch_dbfs,
-                                          deemphasis_us=self.request.deemphasis_us))
+                request = replace(preset, squelch_dbfs=self.request.squelch_dbfs,
+                                  deemphasis_us=self.request.deemphasis_us)
+                return self.configure(request, focus, wait_for_capture=True)
             return self.snapshot()
 
     def _set_request(self, request, additional_channels=()):

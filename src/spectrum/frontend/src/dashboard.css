@@ -125,6 +125,7 @@ p { color: #a7babd; margin: 5px 0 0; }
   touch-action: none; user-select: none; }
 .channel-marker-handle[data-tunable="true"] { cursor: ew-resize; }
 .channel-marker-handle[aria-pressed="true"], .channel-marker-handle:hover { color: #101519; background: var(--channel-color); }
+.channel-markers[data-surface="Waterfall"] .channel-marker-handle { padding: 0; border: 0; background: transparent; }
 .channel-marker-handle:focus-visible { outline: 2px solid #ecf4f3; outline-offset: -3px; }
 .band-monitor-waterfall-range { position: absolute; inset-block: 0; box-sizing: border-box; pointer-events: none;
   border: 0 solid #c1a9ff80;
@@ -205,6 +206,8 @@ button { font: inherit; color: inherit; background: #243136; border: 1px solid #
 .waterfall-scale { display: inline-flex; align-items: center; gap: 8px; max-width: 100%;
   font-variant-numeric: tabular-nums; white-space: nowrap; }
 .waterfall-scale button { padding: 4px 8px; }
+.waterfall-scale button[aria-pressed="true"] { color: #101519; background: #66dec5; border-color: #79e4ce; }
+.waterfall-scale button[aria-pressed="true"]:focus-visible { outline-color: #101519; }
 .waterfall-range { position: relative; width: clamp(128px, 24vw, 220px); height: 30px; min-width: 0; cursor: pointer; }
 .waterfall-range-track { position: absolute; inset: 8px 9px; overflow: hidden; border-radius: 4px;
   background: #29383d; pointer-events: none; }

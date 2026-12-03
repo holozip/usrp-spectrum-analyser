@@ -7,7 +7,7 @@ from .am import AmDemodulator
 from .broadcast_fm import BroadcastFmDemodulator
 from .dsp import Resampler, lowpass, lowpass_resampler, signal
 from .iq import IqDemodulator
-from .modes import BROADCAST_FM_MODES, DAB_IQ_RATE, DAB_MODES, WIDE_IQ_RATE
+from .modes import BROADCAST_FM_MODES, DAB_IQ_RATE, DAB_MODES, WIDE_IQ_RATE, iq_output_rate
 from .nfm import NarrowFmDemodulator
 from .pager import PagerDemodulator
 from .ssb import SidebandDemodulator
@@ -21,8 +21,8 @@ def _baseband_demodulator(mode, rate, bandwidth, deemphasis, sideband_offset, rd
             return NarrowFmDemodulator(rate, deemphasis)
         case "usb" | "lsb":
             return SidebandDemodulator(rate, sideband_offset)
-        case "iq" | "iq_wide":
-            return IqDemodulator(rate, bandwidth, wide=mode == "iq_wide")
+        case "iq":
+            return IqDemodulator(rate, bandwidth)
         case "wfm" | "wfm_stereo":
             return BroadcastFmDemodulator(rate, deemphasis, mode == "wfm_stereo", rds_station)
         case "pager":
@@ -59,7 +59,8 @@ class ChannelDemodulator:
             self.coarse.append(Resampler(taps, 1, coarse, np.complex64))
             intermediate = output_rate
         wide = mode in BROADCAST_FM_MODES
-        target = WIDE_IQ_RATE if mode == "iq_wide" else 360_000 if wide else 64_000
+        wide_iq = mode == "iq" and iq_output_rate(bandwidth) == WIDE_IQ_RATE
+        target = WIDE_IQ_RATE if wide_iq else 360_000 if wide else 64_000
         channel_down = max(1, int(intermediate / target))
         channel_rate = intermediate / channel_down
         self.sideband_filter = None
@@ -70,7 +71,7 @@ class ChannelDemodulator:
             taps = lowpass(intermediate, 0.35 * channel_rate, 0.21 * channel_rate)
             self.sideband_filter = Resampler(lowpass(channel_rate, bandwidth / 2, 450), 1, 1, np.complex64)
         else:
-            transition = 36_000 if mode == "iq_wide" else 24_000 if wide else 6_000
+            transition = 36_000 if wide_iq else 24_000 if wide else 6_000
             taps = lowpass(intermediate, bandwidth / 2, transition)
         if not dab:
             self.channel = Resampler(taps, 1, channel_down, np.complex64)

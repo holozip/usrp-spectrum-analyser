@@ -4,6 +4,7 @@ import time
 
 
 B210_RX_BAND_EDGES = (1.3e9, 2.2e9, 4e9)
+GPIF_CLOCK_HZ = 100_000_000
 OVERLOAD_POLL_SECONDS = 0.1
 OVERLOAD_HOLD_SECONDS = 1.0
 
@@ -208,24 +209,36 @@ class BandSweep:
 
     def change_clock(self, clock, rate):
         self.control.leave()
+        # The FPGA poller has a fixed 50 ms deadline on the GPIF clock.
+        # RF DC calibration takes longer at lower AD9361 clocks. Let UHD
+        # wait for it during the clock change and while using those clocks.
+        if self.receiver.master_clock == self.receiver.base_clock:
+            self.control.calibration_polling(False)
         self.receiver.change_clock(clock, rate)
-        self.calibration_count = self.control.calibration_status()[0]
+        if clock == self.receiver.base_clock:
+            self.control.calibration_polling(True)
+            self.calibration_count = self.control.calibration_status()[0]
         # The first sweep after fixed tuning must establish its band anchor.
         self.band = None
         self.after_continuous = True
 
     def read_calibration(self, actual, required):
-        count, _, timed_out = self.control.calibration_status()
+        count, cycles, timed_out = self.control.calibration_status()
         change = (count - self.calibration_count) % 256
         expected = (1,) if required else (0, 1)
-        if change not in expected or (change and timed_out):
-            raise RuntimeError(f"RF DC calibration failed at {actual / 1e6:.3f} MHz")
+        if change and timed_out:
+            raise RuntimeError(f"FPGA RF DC polling timed out after {1000 * cycles / GPIF_CLOCK_HZ:.2f} ms "
+                               f"at {actual / 1e6:.3f} MHz")
+        if change not in expected:
+            raise RuntimeError(f"RF DC calibration failed at {actual / 1e6:.3f} MHz: "
+                               f"expected {' or '.join(map(str, expected))} mailbox results, got {change}")
         self.calibration_count = count
 
     def tune_continuous(self, center):
         self.control.leave()
         actual = self.tune(center)
-        self.read_calibration(actual, required=False)
+        if self.receiver.master_clock == self.receiver.base_clock:
+            self.read_calibration(actual, required=False)
         self.band = bisect_right(B210_RX_BAND_EDGES, actual)
         self.after_continuous = True
         return actual

@@ -67,7 +67,7 @@ async function mockReceiver(page, overrides = {}) {
         fft_averages: state.averages, requested_averages: state.averages,
         image_reject_available: true, image_reject_requested: state.imageRequested, image_leg: imageLeg,
         image_set: imageSet, continuous: state.continuous, rate_hz: state.rate ?? 14e6, fft_size: 32768, gaps: 2,
-        fixed_tuning_spans_hz: state.fixedSpans, full_window: state.fullWindow,
+        fixed_tuning_spans_hz: state.fixedSpans, full_window: state.fullWindow, listen: state.listen,
       }});
     }
     if (path.startsWith('/api/detail/')) {
@@ -166,6 +166,7 @@ test('waterfall auto range fits both sliders to the displayed floor and peak', a
   const {state, writes} = await mockReceiver(page, {ready: false});
   await page.goto('/');
   const autoRange = page.getByRole('button', {name: 'Auto range'});
+  await expect(autoRange).toHaveAttribute('aria-pressed', 'false');
   await expect(autoRange).toBeDisabled();
 
   state.trace = [null, -149, ...Array(8).fill(-99), ...Array(21).fill(-60), -24];
@@ -177,6 +178,7 @@ test('waterfall auto range fits both sliders to the displayed floor and peak', a
   const before = await waterfall.evaluate(canvas => canvas.toDataURL());
 
   await autoRange.press('Enter');
+  await expect(autoRange).toHaveAttribute('aria-pressed', 'true');
   const lower = page.getByRole('slider', {name: 'Waterfall lower level'});
   const upper = page.getByRole('slider', {name: 'Waterfall upper level'});
   await expect(lower).toHaveValue('-102');
@@ -185,7 +187,65 @@ test('waterfall auto range fits both sliders to the displayed floor and peak', a
 
   await lower.press('ArrowRight');
   await expect(lower).toHaveValue('-101');
+  await expect(autoRange).toHaveAttribute('aria-pressed', 'false');
   expect(writes).toEqual([]);
+});
+
+test('waterfall auto range refits after scrolling and channel retuning while enabled', async ({page}) => {
+  const focus = [130e6, 132.7e6];
+  const {state, writes} = await mockReceiver(page, {
+    focus, continuous: true, fixedSpans: [2e6, 2.6e6, 4e6], trace: Array(32).fill(-90),
+    listen: {available: true, revision: 1, applied_revision: 1, capture: {focus, window: focus},
+      settings: {mode: 'am', frequency_hz: 131350000, filter_hz: 10000, squelch_dbfs: null}},
+  });
+  await page.route('**/api/listen', async route => {
+    const {settings, revision} = route.request().postDataJSON();
+    state.listen = {...state.listen, settings, revision: revision + 1, applied_revision: revision + 1};
+    state.trace = Array(32).fill(-55);
+    await route.fulfill({json: state.listen});
+  });
+  await page.goto('/');
+  const autoRange = page.getByRole('button', {name: 'Auto range'});
+  const lower = page.getByRole('slider', {name: 'Waterfall lower level'});
+  const upper = page.getByRole('slider', {name: 'Waterfall upper level'});
+  await autoRange.click();
+  await expect(lower).toHaveValue('-93');
+  await expect(upper).toHaveValue('-81');
+
+  const waterfall = page.locator('#waterfall');
+  const hold = Promise.withResolvers();
+  state.holdFocus = hold.promise;
+  try {
+    await waterfall.hover();
+    await page.mouse.wheel(0, -120);
+    await expect.poll(() => writes.length).toBe(1);
+    state.trace = Array(32).fill(-70);
+    await page.waitForResponse(response => response.url().endsWith('/api/sweep') && response.ok());
+    await expect(lower).toHaveValue('-93');
+    await expect(autoRange).toBeEnabled();
+  } finally {
+    hold.resolve();
+  }
+  await expect(lower).toHaveValue('-73');
+  await expect(upper).toHaveValue('-61');
+  state.listen.capture = {focus: state.focus, window: state.focus};
+
+  const markers = page.getByRole('group', {name: 'Waterfall channel markers'});
+  const marker = markers.getByRole('button', {name: 'Tune 131.35 MHz · AM'});
+  await expect(marker).toBeVisible();
+  await marker.press('ArrowRight');
+  await expect(markers.getByRole('button', {name: 'Tune 131.3501 MHz · AM'})).toBeVisible();
+  await expect(lower).toHaveValue('-58');
+  await expect(upper).toHaveValue('-46');
+
+  await autoRange.click();
+  await expect(autoRange).toHaveAttribute('aria-pressed', 'false');
+  state.trace = Array(32).fill(-110);
+  await waterfall.press('ArrowRight');
+  await expect.poll(() => writes.length).toBe(2);
+  await expect(autoRange).toBeEnabled();
+  await expect(lower).toHaveValue('-58');
+  await expect(upper).toHaveValue('-46');
 });
 
 test('image rejection waits for a complete set, switches sources, and yields to continuous capture', async ({page}) => {

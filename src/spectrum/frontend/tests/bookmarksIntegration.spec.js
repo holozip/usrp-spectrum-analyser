@@ -177,3 +177,84 @@ test('bookmark controls and plot flags fit on desktop and phone', async ({page, 
     return frequency.right <= tab.getBoundingClientRect().right && frequency.right <= innerWidth;
   })).toBe(true);
 });
+
+async function addBookmark(request, fields) {
+  const response = await request.post('/api/bookmarks', {data: fields});
+  expect(response.status()).toBe(201);
+  const bookmark = await response.json();
+  ownedIds.add(bookmark.id);
+  return '/api/bookmarks/' + bookmark.id + '/tune';
+}
+
+async function listenState(request) {
+  return (await request.get('/api/listen')).json();
+}
+
+async function focusReceiver(request, range) {
+  expect((await request.post('/api/focus', {data: range})).ok()).toBe(true);
+  await expect.poll(async () => (await listenState(request)).capture?.focus).toEqual(range);
+}
+
+test('a bookmark can add a new passband alongside receiving and dormant channels', async ({page, request}) => {
+  await focusReceiver(request, [434.5e6, 435.5e6]);
+  expect((await request.post('/api/listen/channels', {data: {mode: 'am', frequency_hz: 435e6}})).ok()).toBe(true);
+  await focusReceiver(request, [144.8e6, 145.2e6]);
+  expect((await request.post('/api/listen', {data: {mode: 'am', frequency_hz: 145e6, filter_hz: 10e3}})).ok()).toBe(true);
+  const wide = 'Wide AM bookmark';
+  const nearby = 'Nearby AM bookmark';
+  await addBookmark(request, {title: wide, modulation: 'AM', frequency_hz: 145e6, bandwidth_hz: 20e3});
+  await addBookmark(request, {title: nearby, modulation: 'AM', frequency_hz: 146e6, bandwidth_hz: 10e3});
+
+  await page.goto('/');
+  await page.getByRole('tab', {name: 'Bookmarks'}).click();
+  await page.getByRole('button', {name: '+ Channel from ' + wide, exact: true}).click();
+  const wideName = wide + ' · 145 MHz';
+  await expect(page.getByRole('tabpanel', {name: wideName}).getByLabel('Filter (kHz)')).toHaveValue('20');
+  expect((await listenState(request)).settings.filter_hz).toBe(10e3);
+
+  await page.getByRole('tab', {name: 'Bookmarks'}).click();
+  await page.getByRole('button', {name: '+ Channel from ' + nearby, exact: true}).click();
+  await expect(page.getByRole('tab', {name: nearby + ' · 146 MHz'})).toHaveAttribute('aria-selected', 'true');
+  const state = await listenState(request);
+  expect(state.channels.map(channel => channel.settings.frequency_hz)).toEqual([435e6, 145e6, 146e6]);
+  expect(state.capture.window[0]).toBeLessThanOrEqual(144.99e6);
+  expect(state.capture.window[1]).toBeGreaterThanOrEqual(146.005e6);
+});
+
+test('bookmark recall preserves grouped Orbit carriers and rejects conflicts before navigation', async ({page, request}) => {
+  const range = [154.5e6, 155.2e6];
+  await focusReceiver(request, range);
+  const orbit = (frequency_hz, filter_hz = 12500) => ({mode: 'vhf_qpsk', frequency_hz, filter_hz});
+  const primary = orbit(154782300);
+  const grouped = orbit(154907300);
+  const extra = orbit(155032300);
+  const title = 'Grouped Orbit carrier';
+  const sameTune = await addBookmark(request, {title: 'Current Orbit tune', modulation: 'vhf_qpsk', frequency_hz: primary.frequency_hz});
+  const groupedTune = await addBookmark(request, {title, modulation: 'vhf_qpsk', frequency_hz: grouped.frequency_hz});
+  const extraTune = await addBookmark(request, {title: 'Other Orbit tab', modulation: 'vhf_qpsk', frequency_hz: extra.frequency_hz});
+  const option = {data: {settings: primary, additional_channels: [grouped], revision: (await listenState(request)).revision}};
+  expect((await request.post('/api/listen', option)).ok()).toBe(true);
+  expect((await request.post('/api/listen/channels', {data: extra})).ok()).toBe(true);
+  const initial = await listenState(request);
+  expect((await request.post('/api/listen/orbit-capture', {
+    data: {action: 'start', revision: initial.revision, orbit_generation: initial.orbit_generation},
+  })).ok()).toBe(true);
+
+  const same = await request.post(sameTune, {data: {span_hz: 600e3}});
+  expect(same.status()).toBe(200);
+  const recalled = await same.json();
+  expect(recalled.listen).toMatchObject({revision: initial.revision, additional_channels: [grouped],
+    orbit_capture: {status: 'recording'}});
+  for (const path of [groupedTune, extraTune]) {
+    expect((await request.post(path, {data: {span_hz: 300e3}})).status()).toBe(409);
+  }
+  const after = await (await request.get('/api/sweep')).json();
+  expect(after).toMatchObject({focus: recalled.focus, navigation_revision: recalled.navigation_revision,
+    bookmark_channel: primary, listen: {revision: initial.revision, additional_channels: [grouped], orbit_capture: {status: 'recording'}}});
+
+  await page.goto('/');
+  await page.getByRole('tab', {name: 'Bookmarks'}).click();
+  await page.getByRole('button', {name: '+ Channel from ' + title, exact: true}).click();
+  await expect(page.getByText(/already configured as an additional carrier on the primary Orbit channel/)).toBeVisible();
+  expect((await listenState(request)).channels).toHaveLength(1);
+});

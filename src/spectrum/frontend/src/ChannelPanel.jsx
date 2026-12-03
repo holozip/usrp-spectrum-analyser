@@ -145,6 +145,11 @@ function LiveChannelForm({channel, receiver, band, change}) {
     receiver={receiver} band={band} />;
 }
 
+function IqStreamUrl({path, rate}) {
+  return <label>IQ stream URL<input readOnly value={new URL(path, window.location.href).href}
+    onFocus={event => event.target.select()} /><span>{rate / 1000} kS/s · complex float32</span></label>;
+}
+
 function AddedChannelPanel({channel, receiver, band, playback, demo, change, openOutput}) {
   const tune = channel.settings;
   const {capture, pending} = receiver;
@@ -166,9 +171,7 @@ function AddedChannelPanel({channel, receiver, band, playback, demo, change, ope
         <div role="status">{status}{!dab && Number.isFinite(channel.power_dbfs) && ` · ${channel.power_dbfs.toFixed(1)} dBFS`}</div>
         {dab && <ChannelMeasurements power={channel.power_dbfs} snr={channel.snr_db} />}
         {(stereo || tune.mode === 'wfm') && <BroadcastDetails stereo={stereo} broadcast={channel.broadcast} />}
-        {channel.iq_rate_hz && <label>IQ stream URL<input readOnly
-          value={new URL(`/api/listen/channels/${channel.id}/iq`, window.location.href).href}
-          onFocus={event => event.target.select()} /></label>}
+        {channel.iq_rate_hz && <IqStreamUrl path={`/api/listen/channels/${channel.id}/iq`} rate={channel.iq_rate_hz} />}
         {isAudioMode(tune.mode) && <ExtraChannelAudio key={tune.mode} channel={channel} />}
         <div className="channel-row-actions">
           <button type="button" disabled={pending} onClick={stop}>Stop channel</button>
@@ -234,8 +237,7 @@ function PrimaryChannelPanel({receiver, start, stop, openOutput, band, playback,
       <span role="status">{status}</span>
       <ChannelMeasurements power={power} snr={snr} />
       {broadcast && <BroadcastDetails stereo={stereo} broadcast={state.broadcast} />}
-      {iq ? <label>IQ stream URL<input readOnly value={new URL('/api/listen/iq', window.location.href).href}
-        onFocus={event => event.target.select()} /><span>{state.iq_rate_hz / 1000} kS/s · complex float32</span></label>
+      {iq ? <IqStreamUrl path="/api/listen/iq" rate={state.iq_rate_hz} />
         : isAudioMode(state.settings.mode) && <>
         <label>Volume<input type="range" min="0" max="1" step="0.01" value={volume}
           onChange={event => changeVolume(event.target.valueAsNumber)} /></label>

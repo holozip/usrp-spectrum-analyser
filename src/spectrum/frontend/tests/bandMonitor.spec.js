@@ -255,3 +255,20 @@ test('live markers replay the latest clip and autoplay stacks overlapping transm
     await request.post('/api/listen', {data: {stop: 'full'}});
   }
 });
+
+test('Full spectrum stops a legacy Air Band Monitor session with no tuned channels', async ({page, request}) => {
+  await request.post('/api/listen', {data: {stop: 'full'}});
+  try {
+    const result = await request.post('/api/band-monitor', {data: {preset: 'civil-vhf-airband'}});
+    expect((await result.json()).enabled).toBe(true);
+    expect(await (await request.get('/api/listen')).json()).toMatchObject({settings: null, channels: []});
+    await page.goto('/');
+    await page.getByRole('button', {name: 'Full spectrum'}).click();
+    await expect.poll(async () => (await request.get('/api/sweep')).json()).toMatchObject({
+      band_monitor: {enabled: false}, focus: null, capture_focus: null,
+    });
+  } finally {
+    await stopBand(request);
+    await request.post('/api/listen', {data: {stop: 'full'}});
+  }
+});

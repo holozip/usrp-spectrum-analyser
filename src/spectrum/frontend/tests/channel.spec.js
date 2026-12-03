@@ -215,7 +215,16 @@ test('ACARS shows new messages and keeps the log visible after stopping', async 
   }
 });
 
-test('Wide IQ opens a 480 kS/s stream with the advertised passband', async ({page, request}) => {
+test('IQ changes stream sample rate when the filter crosses 40 kHz', async ({page, request}) => {
+  const streamRate = () => page.evaluate(async () => {
+    const controller = new AbortController();
+    try {
+      const response = await fetch('/api/listen/iq', {signal: controller.signal});
+      return response.headers.get('X-IQ-Rate-Hz');
+    } finally {
+      controller.abort();
+    }
+  });
   await stopReceiver(request);
   try {
     expect((await request.post('/api/focus', {data: [154000000, 155000000]})).ok()).toBe(true);
@@ -223,20 +232,24 @@ test('Wide IQ opens a 480 kS/s stream with the advertised passband', async ({pag
     await page.getByRole('button', {name: 'Channel', exact: true}).click();
     const panel = page.getByRole('complementary', {name: 'Channel controls'});
     await panel.getByLabel('Frequency (MHz)').fill('154.7823');
-    await panel.getByLabel('Demodulator').selectOption('iq_wide');
-    await expect(panel.getByLabel('Filter (kHz)')).toHaveValue('320');
+    const demodulator = panel.getByLabel('Demodulator');
+    await expect(demodulator.locator('option[value="iq_wide"]')).toHaveCount(0);
+    await demodulator.selectOption('iq');
+    const filter = panel.getByLabel('Filter (kHz)');
+    await expect(filter).toHaveValue('25');
     await panel.getByRole('button', {name: 'Start IQ stream'}).click();
     await expect(panel.getByRole('status')).toHaveText('Streaming IQ');
+    await expect(panel.getByText('48 kS/s · complex float32', {exact: true})).toBeVisible();
+    expect(await streamRate()).toBe('48000');
+
+    await filter.fill('320');
     await expect(panel.getByText('480 kS/s · complex float32', {exact: true})).toBeVisible();
-    expect(await page.evaluate(async () => {
-      const controller = new AbortController();
-      try {
-        const response = await fetch('/api/listen/iq', {signal: controller.signal});
-        return response.headers.get('X-IQ-Rate-Hz');
-      } finally {
-        controller.abort();
-      }
-    })).toBe('480000');
+    await expect(panel.getByRole('status')).toHaveText('Streaming IQ');
+    expect(await streamRate()).toBe('480000');
+
+    await filter.fill('40');
+    await expect(panel.getByText('48 kS/s · complex float32', {exact: true})).toBeVisible();
+    expect(await streamRate()).toBe('48000');
   } finally {
     await stopReceiver(request);
   }
@@ -355,7 +368,7 @@ test('additional channels run different demodulators and can be stopped independ
     await iq.getByLabel('Filter (kHz)').fill('27');
     await expect.poll(async () => (await listen()).channels[1].settings.filter_hz).toBe(27000);
     const url = await iq.getByLabel('IQ stream URL').inputValue();
-    expect(await page.evaluate(async path => {
+    const readIqFrame = () => page.evaluate(async path => {
       const response = await fetch(path);
       const reader = response.body.getReader();
       try {
@@ -364,7 +377,12 @@ test('additional channels run different demodulators and can be stopped independ
       } finally {
         await reader.cancel();
       }
-    }, url)).toEqual(['48000', true]);
+    }, url);
+    expect(await readIqFrame()).toEqual(['48000', true]);
+    await iq.getByLabel('Filter (kHz)').fill('160');
+    await expect(iq.getByText('480 kS/s · complex float32', {exact: true})).toBeVisible();
+    await expect(iq.getByRole('status')).toHaveText(/^Running/);
+    expect(await readIqFrame()).toEqual(['480000', true]);
 
     const spectrumMarkers = page.getByRole('group', {name: 'Spectrum channel markers'});
     const waterfallMarkers = page.getByRole('group', {name: 'Waterfall channel markers'});
@@ -372,6 +390,7 @@ test('additional channels run different demodulators and can be stopped independ
     await expect(waterfallMarkers.getByRole('button')).toHaveCount(4);
     const iqMarker = spectrumMarkers.getByRole('button', {name: 'Tune 98.6 MHz · IQ'});
     const stereoMarker = spectrumMarkers.getByRole('button', {name: 'Tune 98.6 MHz · WFM Stereo'});
+    await expect(iqMarker).toHaveText('98.6 · IQ');
     expect((await iqMarker.boundingBox()).y).not.toBe((await stereoMarker.boundingBox()).y);
     await stereoMarker.click();
     await expect(stereoTab).toHaveAttribute('aria-selected', 'true');
@@ -380,6 +399,13 @@ test('additional channels run different demodulators and can be stopped independ
     await expect.poll(async () => (await listen()).channels[1].settings.frequency_hz).toBe(98600100);
 
     const amMarker = waterfallMarkers.getByRole('button', {name: 'Tune 98.25 MHz · AM'});
+    await expect(waterfallMarkers).toHaveText('');
+    await expect(waterfallMarkers.locator('.channel-marker-line')).toHaveCount(4);
+    await expect(amMarker).toBeVisible();
+    await expect(waterfallMarkers.getByRole('button', {pressed: true})).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await amMarker.hover();
+    await expect(amMarker).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(amMarker).toHaveCSS('border-top-width', '0px');
     const markerBox = await amMarker.boundingBox();
     const waterfall = await waterfallMarkers.boundingBox();
     const x = markerBox.x + markerBox.width / 2;
@@ -496,7 +522,7 @@ test('channel selection and demodulation reuse the running IQ capture', async ({
     await expect(panel.getByLabel('Frequency (MHz)')).toHaveValue('98.4');
     const modeOptions = panel.getByLabel('Demodulator').locator('option');
     expect(await modeOptions.evaluateAll(options => options.map(option => option.value))).toEqual(expect.arrayContaining([
-      'usb', 'lsb', 'nfm', 'wfm', 'wfm_stereo', 'am', 'acars', 'pager', 'telemetry', 'vhf_qpsk', 'air_band_monitor', 'iq', 'iq_wide',
+      'usb', 'lsb', 'nfm', 'wfm', 'wfm_stereo', 'am', 'acars', 'pager', 'telemetry', 'vhf_qpsk', 'air_band_monitor', 'iq',
     ]));
     const plot = await spectrum.boundingBox();
     expect((await panel.boundingBox()).x).toBeGreaterThanOrEqual(plot.x + plot.width);
@@ -618,6 +644,71 @@ test('channel selection and demodulation reuse the running IQ capture', async ({
     await expect(page.locator('#state')).toHaveText('Demo · Sweeping');
     expect(errors).toEqual([]);
   } finally {
+    await stopReceiver(request);
+  }
+});
+
+test('a second client can retune before a primary auto-edit reaches the receiver', async ({page, request}) => {
+  await stopReceiver(request);
+  const focus = [144.8e6, 145.2e6];
+  const listen = async () => (await request.get('/api/listen')).json();
+  try {
+    expect((await request.post('/api/focus', {data: focus})).ok()).toBe(true);
+    await expect.poll(async () => (await listen()).capture?.focus).toEqual(focus);
+    const tune = {mode: 'am', frequency_hz: 145e6, filter_hz: 10000};
+    const start = await request.post('/api/listen', {data: tune});
+    expect(start.ok()).toBe(true);
+    const {revision} = await start.json();
+    const newFrequency = 145100000;
+    await page.route('**/api/listen', async route => {
+      if (route.request().method() === 'POST') {
+        const result = await request.post('/api/listen', {data: {...tune, frequency_hz: newFrequency}});
+        expect(result.ok()).toBe(true);
+      }
+      await route.continue();
+    });
+    await page.goto('/');
+    const panel = page.getByRole('complementary', {name: 'Channel controls'});
+    const edit = page.waitForResponse(response => response.url().endsWith('/api/listen') && response.request().method() === 'POST');
+    await panel.getByLabel('Filter (kHz)').fill('12');
+    const response = await edit;
+    expect(response.request().postDataJSON()).toMatchObject({settings: {...tune, filter_hz: 12000}, revision});
+    expect(response.status()).toBe(409);
+    await expect(panel.getByLabel('Frequency (MHz)')).toHaveValue('145.1');
+    await expect(panel.getByLabel('Filter (kHz)')).toHaveValue('10');
+    expect((await listen()).settings).toMatchObject({...tune, frequency_hz: newFrequency});
+  } finally {
+    await stopReceiver(request);
+  }
+});
+
+test('a primary auto-edit keeps later local input while its request is in flight', async ({page, request}) => {
+  await stopReceiver(request);
+  const focus = [144.8e6, 145.2e6];
+  const listen = async () => (await request.get('/api/listen')).json();
+  const firstEdit = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  try {
+    expect((await request.post('/api/focus', {data: focus})).ok()).toBe(true);
+    await expect.poll(async () => (await listen()).capture?.focus).toEqual(focus);
+    const tune = {mode: 'am', frequency_hz: 145e6, filter_hz: 10000};
+    expect((await request.post('/api/listen', {data: tune})).ok()).toBe(true);
+    await page.route('**/api/listen', async route => {
+      if (route.request().method() === 'POST' && route.request().postDataJSON().settings?.filter_hz === 12000) {
+        firstEdit.resolve();
+        await release.promise;
+      }
+      await route.continue();
+    });
+    await page.goto('/');
+    const filter = page.getByRole('complementary', {name: 'Channel controls'}).getByLabel('Filter (kHz)');
+    await filter.fill('12');
+    await firstEdit.promise;
+    await filter.fill('14');
+    release.resolve();
+    await expect.poll(async () => (await listen()).settings.filter_hz).toBe(14000);
+  } finally {
+    release.resolve();
     await stopReceiver(request);
   }
 });

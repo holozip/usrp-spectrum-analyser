@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 from .band_monitor import AIRBAND_MODE, AIRBAND_PRESET, AIRBAND_RANGE
-from .bookmarks import BookmarkAPI
+from .bookmarks import BookmarkAPI, BookmarkConflict
 from .listening import (
     AirBandUnavailable, CaptureUnavailable, ChannelChanged, DabUnavailable, PagingUnavailable, bookmark_tune, validate_tune,
 )
@@ -29,11 +29,14 @@ DAB_LOGO_PATH = re.compile(r"/api/listen(?:/channels/([1-9][0-9]{0,11}))?/dab-lo
 class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
     """Serve the dashboard and translate HTTP requests into receiver operations."""
 
-    def bookmark_recalled(self, bookmark):
+    def bookmark_recalled(self, bookmark, focus):
         sweep = self.receiver_state
         preset = bookmark_tune(bookmark)
+        try:
+            listen = sweep.listening.recall(preset, LOW, HIGH, focus=focus)
+        except ValueError as error:
+            raise BookmarkConflict(str(error)) from error
         sweep.bookmark_channel = asdict(preset)
-        listen = sweep.listening.recall(preset, LOW, HIGH)
         return {"channel": sweep.bookmark_channel, "listen": listen}
 
     def do_GET(self):
@@ -351,12 +354,16 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
                 raise ValueError("Expected a JSON channel selection or null")
             value = json.loads(self.rfile.read(length))
             full = value == {"stop": "full"}
-            if isinstance(value, dict) and value.keys() == {"settings", "additional_channels", "revision"}:
-                if not isinstance(value["additional_channels"], list) or type(value["revision"]) is not int:
-                    raise ValueError("Expected a list of additional channels and the current listening revision")
+            if isinstance(value, dict) and value.keys() in (
+                    {"settings", "revision"}, {"settings", "additional_channels", "revision"}):
+                if type(value["revision"]) is not int:
+                    raise ValueError("Expected the current listening revision")
                 revision = value["revision"]
                 request = validate_tune(value["settings"], LOW, HIGH)
-                additional_channels = tuple(validate_tune(item, LOW, HIGH) for item in value["additional_channels"])
+                if "additional_channels" in value:
+                    if not isinstance(value["additional_channels"], list):
+                        raise ValueError("Expected a list of additional channels")
+                    additional_channels = tuple(validate_tune(item, LOW, HIGH) for item in value["additional_channels"])
             else:
                 request = validate_tune(value, LOW, HIGH) if value is not None and not full else None
         except (ValueError, UnicodeError, RecursionError) as error:

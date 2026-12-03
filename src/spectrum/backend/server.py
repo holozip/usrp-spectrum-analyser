@@ -1,6 +1,7 @@
 """Local, receive-only B210 spectrum dashboard."""
 import argparse
 import json
+import signal
 import sqlite3
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -85,12 +86,24 @@ def main():
                           paging_binary=find_multimon(REPO_ROOT / "build/paging/bin/multimon-ng"))
             Handler.bookmark_store = bookmarks
             Handler.receiver_state = sweep
-            print(f"Spectrum dashboard: http://127.0.0.1:{server.server_port}", flush=True)
+            stopping = False
+
+            def stop_server(_signum, _frame):
+                nonlocal stopping
+                stopping = True
+
+            previous_sigterm = signal.signal(signal.SIGTERM, stop_server)
             try:
-                server.serve_forever()
+                print(f"Spectrum dashboard: http://127.0.0.1:{server.server_port}", flush=True)
+                server.timeout = 0.25
+                while not stopping:
+                    server.handle_request()
             except KeyboardInterrupt:
                 pass
             finally:
-                sweep.listening.orbit_recording.stop(wait=True)
+                try:
+                    sweep.listening.orbit_recording.stop(wait=True)
+                finally:
+                    signal.signal(signal.SIGTERM, previous_sigterm)
     finally:
         bookmarks.close()

@@ -238,33 +238,45 @@ export default function Dashboard() {
     await focus.settle();
     const sweep = await fetchSweep(AbortSignal.timeout(5000));
     if (started !== localNavigation.current) return;
-    const state = sweep.listen;
+    let state = sweep.listen;
     const channels = [state, ...state.channels].filter(item => item.settings);
-    const sameChannel = tune => tune.frequency_hz === settings.frequency_hz && tune.mode === settings.mode;
-    const existing = channels.find(item => sameChannel(item.settings));
-    if (existing || state.additional_channels?.some(sameChannel)) {
-      confirmSetting('listen', state);
-      channel.selectBookmarkTab(existing?.id == null ? PRIMARY_CHANNEL_TAB : channelTabId(existing.id), bookmark.title);
-      showPanel('channel');
-      return;
+    const sameChannel = tune => tune?.frequency_hz === settings.frequency_hz && tune.mode === settings.mode;
+    const samePassband = tune => sameChannel(tune) && tune.filter_hz === settings.filter_hz;
+    const existing = channels.find(item => samePassband(item.settings));
+    if (state.additional_channels?.some(sameChannel)) {
+      throw new Error('This frequency is already configured as an additional carrier on the primary Orbit channel');
+    }
+    if (!existing && settings.mode === 'vhf_qpsk' && channels.some(item => sameChannel(item.settings))) {
+      throw new Error('An Orbit channel at this frequency already uses a different filter');
     }
     const requested = sweep.band_monitor?.enabled ? sweep.band_monitor.range_hz : sweep.focus;
     if (!sameRange(state.capture?.focus, requested) || !fitsCapture(settings, state.capture)) {
-      const running = [...channels.map(item => item.settings), ...(state.additional_channels ?? [])];
+      const running = [...channels.map(item => item.settings), ...(state.additional_channels ?? [])]
+        .filter(tune => fitsCapture(tune, state.capture));
       const range = bookmarkCaptureRange(bookmark, settings, sweep, running);
       previewRange(range);
       focus.request(range);
       const deadline = performance.now() + 20000;
       while (started === localNavigation.current) {
         const current = await fetchSweep(AbortSignal.timeout(5000));
-        if (sameRange(current.listen.capture?.focus, range) && fitsCapture(settings, current.listen.capture)) break;
+        if (sameRange(current.listen.capture?.focus, range) && fitsCapture(settings, current.listen.capture)) {
+          state = current.listen;
+          break;
+        }
         if (performance.now() >= deadline) throw new Error(current.error || 'The receiver is still waiting for the IQ capture');
         await new Promise(resolve => setTimeout(resolve, 250));
       }
     }
     if (started !== localNavigation.current) return;
-    const result = await changeExtraChannel(settings);
-    if (result) channel.selectBookmarkTab(channelTabId(result.channels.at(-1).id), bookmark.title);
+    if (existing) {
+      const selected = existing.id == null ? state : state.channels.find(item => item.id === existing.id);
+      if (!samePassband(selected?.settings)) throw new Error('The matching channel changed while waiting for capture');
+      confirmSetting('listen', state);
+      channel.selectBookmarkTab(existing.id == null ? PRIMARY_CHANNEL_TAB : channelTabId(existing.id), bookmark.title);
+    } else {
+      const result = await changeExtraChannel(settings);
+      if (result) channel.selectBookmarkTab(channelTabId(result.channels.at(-1).id), bookmark.title);
+    }
     showPanel('channel');
   }
 
@@ -348,8 +360,8 @@ export default function Dashboard() {
     <main>
       <ReceiverControls
         latest={latest} disconnected={disconnected} antenna={antenna} gain={gain} averages={averages}
-        canReset={!channel.pending && (channel.hasActive || view !== null || Boolean(focus.error))}
-        resetRange={() => channel.hasActive ? stopListening(true) : commitRange(null)}
+        canReset={!channel.pending && (channel.hasActive || band?.enabled || view !== null || Boolean(focus.error))}
+        resetRange={() => (channel.hasActive || band?.enabled) ? stopListening(true) : commitRange(null)}
         outputOpen={activeTab === 'output'} toggleOutput={() => togglePanel('output')} outputToggle={outputToggle}
       />
       <div ref={workspace} className={'spectrum-workspace' + (activeTab ? ' sidebar-open' : '')}
