@@ -156,10 +156,12 @@ outside the running capture.
 | GET | `/api/listen` | Returns the primary channel's settings and measurements, the shared continuous `capture`, and `channels` with the ID, settings, revision, measurements, and stream format of each independently added channel. Measurements are `null` when unavailable. This state also appears as `listen` in `/api/sweep`. |
 | POST | `/api/listen` | Activate or change the primary channel. Send JSON `null` to stop the primary, or `{"stop":"full"}` to stop all channels and resume the full sweep. Returns the listening state and `survey_focus`. |
 | GET | `/api/listen/audio` | Stream framed signed 16-bit little-endian PCM at 48 kHz. The `X-Audio-Channels` response header is `1` for mono or `2` for interleaved left/right stereo. Requires an active audio mode. |
-| GET | `/api/listen/iq` | Stream framed complex float32, interleaved little-endian I then Q. Requires active IQ or Wide IQ mode. `X-IQ-Rate-Hz` is 48000 or 480000. |
+| GET | `/api/listen/iq` | Stream framed complex float32, interleaved little-endian I then Q. `X-IQ-Rate-Hz` is 48000 for `iq`, 480000 for `iq_wide`, or 2048000 for `iq_dab`. |
 | POST | `/api/listen/channels` | Add a channel. Send the same settings object as for the primary channel. |
 | POST | `/api/listen/channels/{id}` | Update or stop one added channel with `{"settings":{…},"revision":123}`. Use `"settings":null` to stop it. |
 | GET | `/api/listen/channels/{id}/audio`, `/api/listen/channels/{id}/iq` | Stream the added channel in the same format as the primary stream. |
+| POST | `/api/listen/dab-station`, `/api/listen/channels/{id}/dab-station` | Select a station in the current ensemble with `{"station":"C234:3","revision":123}`, or use `"station":null` to clear the selection. Returns the channel state. |
+| GET | `/api/listen/dab-logo/{logo_id}`, `/api/listen/channels/{id}/dab-logo/{logo_id}` | Fetch the currently selected station's over-the-air PNG or JPEG. Returns 404 when the logo is absent or no longer current. |
 | GET | `/api/listen/acars` | Returns `{"messages": [...]}` with up to 100 VHF ACARS blocks, newest first. |
 | GET | `/api/listen/paging` | Returns `{"messages": [...]}` with up to 100 decoded pager messages, newest first. |
 | GET | `/api/listen/telemetry` | Returns `{"messages": [...]}` with up to 100 CRC-validated VHF telemetry packets, newest first. |
@@ -171,9 +173,22 @@ outside the running capture.
 | GET | `/api/listen/orbit-ln.lua` | Download the Lua definitions for the Orbit radio and PHY interfaces. |
 
 `frequency_hz` is an integer in 70 MHz–6 GHz. It marks the carrier edge for
-`usb` and `lsb` and the filter centre for `nfm`, `wfm`, `wfm_stereo`, `am`, `acars`, `pager`, `telemetry`, `vhf_qpsk`, `iq`, and `iq_wide`.
+`usb` and `lsb` and the filter centre for `nfm`, `wfm`, `wfm_stereo`, `am`, `acars`, `pager`, `telemetry`, `vhf_qpsk`, `iq`, `iq_wide`, `dab` and `iq_dab`.
 `filter_hz` is an optional integer. Defaults are 2,700 Hz for USB and LSB,
 12,500 Hz for NFM and Orbit LN, 200,000 Hz for WFM mono, 220,000 Hz for WFM Stereo, 10,000 Hz for AM and ACARS, 20,000 Hz for Pager and Telemetry, 25,000 Hz for IQ, and 320,000 Hz for Wide IQ.
+`dab` and `iq_dab` use a fixed 1,640,000 Hz filter tuned to the exact DAB
+block centre. `dab` produces 48 kHz stereo PCM, duplicating mono, with
+`X-Audio-Buffer-Ms: 240` to accommodate OFDM/audio superframe bursts. Its `dab`
+state reports ensemble lock and ID, station IDs and labels, codec availability,
+the selected station, and whether station audio is being decoded. The selected
+station's `now_playing` contains `text` (Dynamic Label), `title` and `artist`
+(DL Plus, or `null`), and `dl_plus_seen` (whether a linked tag command was
+decoded since selection). It is `null` before a component is available and
+clears on station changes. `station_logo` similarly contains its content
+`id`, `width`, and `height` once a matched SPI logo is assembled, or `null`.
+Image bytes are served separately so sweep polling never carries an image.
+Station
+changes leave the RF tune and channel revision intact. `iq_dab` only streams IQ.
 `squelch_dbfs` is an integer from −140 to 0 or `null` for off. FM audio accepts
 `deemphasis_us` of 50 (default) or 75. An acknowledged `revision` is applied
 when it matches `applied_revision`. Errors use `{"error":"…"}`.

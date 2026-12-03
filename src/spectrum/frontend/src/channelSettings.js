@@ -18,11 +18,17 @@ export const MODES = {
   [AIRBAND_MODE]: {label: AIRBAND_TITLE, width: airbandWidth, min: airbandWidth, max: airbandWidth},
   iq: {label: 'IQ · Complex samples', width: 25000, min: 1000, max: 40000},
   iq_wide: {label: 'Wide IQ · 480 kS/s', width: 320000, min: 280000, max: 400000},
+  dab: {label: 'DAB / DAB+ · Digital radio', width: 1640000, min: 1640000, max: 1640000},
+  iq_dab: {label: 'DAB IQ · 2.048 MS/s', width: 1640000, min: 1640000, max: 1640000},
 };
 
+export function isIqMode(mode) {
+  return ['iq', 'iq_wide', 'iq_dab'].includes(mode);
+}
+
 export function isAudioMode(mode) {
-  return Boolean(mode && !isLegacyOrbitMode(mode)
-    && !['iq', 'iq_wide', 'acars', 'pager', 'telemetry', 'vhf_qpsk', AIRBAND_MODE].includes(mode));
+  return Boolean(mode && !isLegacyOrbitMode(mode) && !isIqMode(mode)
+    && !['acars', 'pager', 'telemetry', 'vhf_qpsk', AIRBAND_MODE].includes(mode));
 }
 
 export function isLegacyOrbitMode(mode) {

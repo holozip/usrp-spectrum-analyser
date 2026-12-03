@@ -11,7 +11,9 @@ from pathlib import Path
 
 from .band_monitor import AIRBAND_MODE, AIRBAND_PRESET, AIRBAND_RANGE
 from .bookmarks import BookmarkAPI
-from .listening import AirBandUnavailable, CaptureUnavailable, ChannelChanged, PagingUnavailable, bookmark_tune, validate_tune
+from .listening import (
+    AirBandUnavailable, CaptureUnavailable, ChannelChanged, DabUnavailable, PagingUnavailable, bookmark_tune, validate_tune,
+)
 from .orbit_pcapng import CONTENT_TYPE as PCAPNG_CONTENT_TYPE, FILENAME as PCAPNG_FILENAME
 from .orbit_pcapng import capture_header, frame_blocks, stream_heartbeat
 from .receiver import MAX_AVERAGES
@@ -20,6 +22,8 @@ from .sweep_plan import HIGH, LOW
 
 ORBIT_DISSECTOR = Path(__file__).resolve().parents[3] / "scripts/orbit-ln.lua"
 CHANNEL_PATH = re.compile(r"/api/listen/channels/([1-9][0-9]{0,11})(?:/(audio|iq))?")
+DAB_STATION_PATH = re.compile(r"/api/listen(?:/channels/([1-9][0-9]{0,11}))?/dab-station")
+DAB_LOGO_PATH = re.compile(r"/api/listen(?:/channels/([1-9][0-9]{0,11}))?/dab-logo/([0-9a-f]{64})")
 
 
 class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
@@ -42,6 +46,15 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
             self.serve_sweep()
         elif self.path == "/api/listen":
             self.reply_json(200, self.receiver_state.listening.snapshot())
+        elif match := DAB_LOGO_PATH.fullmatch(path):
+            listening = self.receiver_state.listening
+            if match[1] is not None:
+                listening = listening.channel(int(match[1]))
+            logo = listening.station_logo(match[2]) if listening else None
+            if logo:
+                self.reply(logo.mime, logo.body)
+            else:
+                self.send_error(404)
         elif self.path == "/api/listen/acars":
             self.reply_json(200, self.receiver_state.listening.acars_log())
         elif self.path == "/api/listen/paging":
@@ -92,6 +105,8 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
             self.configure_extra_channel()
         elif (channel := CHANNEL_PATH.fullmatch(self.path)) and not channel[2]:
             self.configure_extra_channel(int(channel[1]))
+        elif match := DAB_STATION_PATH.fullmatch(self.path):
+            self.configure_dab_station(match[1])
         elif self.path == "/api/listen/orbit-capture":
             self.configure_orbit_recording()
         elif self.path == "/api/listen/orbit-peer":
@@ -157,6 +172,8 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
             self.send_header("X-IQ-Rate-Hz", str(request.iq_rate_hz))
         else:
             self.send_header("X-Audio-Channels", str(request.audio_channels))
+            if request.mode == "dab":
+                self.send_header("X-Audio-Buffer-Ms", "240")
         self.end_headers()
         self.connection.settimeout(2)
         try:
@@ -301,6 +318,30 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
         kind = mimetypes.guess_type(name)[0] or "application/octet-stream"
         self.reply(kind, body)
 
+    def configure_dab_station(self, channel_id):
+        listening = self.receiver_state.listening
+        if channel_id is not None:
+            listening = listening.channel(int(channel_id))
+            if listening is None:
+                return self.reply_json(404, {"error": "Channel no longer exists."})
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if self.headers.get_content_type() != "application/json" or not 0 < length <= 128:
+                raise ValueError("Expected a DAB station and the current channel revision.")
+            value = json.loads(self.rfile.read(length))
+            if (not isinstance(value, dict) or value.keys() != {"station", "revision"}
+                    or type(value["revision"]) is not int
+                    or (value["station"] is not None and not isinstance(value["station"], str))):
+                raise ValueError("Expected a DAB station and the current channel revision.")
+            state = listening.select_dab_station(value["station"], value["revision"])
+        except ChannelChanged as error:
+            return self.reply_json(409, {"error": str(error)})
+        except DabUnavailable as error:
+            return self.reply_json(503, {"error": str(error)})
+        except (ValueError, RecursionError) as error:
+            return self.reply_json(400, {"error": str(error)})
+        return self.reply_json(200, state)
+
     def configure_listening(self):
         sweep = self.receiver_state
         additional_channels = revision = None
@@ -330,7 +371,7 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
                     request, sweep.acquisition_target()[0], additional_channels=additional_channels, revision=revision)
             except (CaptureUnavailable, ChannelChanged) as error:
                 return self.reply_json(409, {"error": str(error)})
-            except (AirBandUnavailable, PagingUnavailable) as error:
+            except (AirBandUnavailable, DabUnavailable, PagingUnavailable) as error:
                 return self.reply_json(503, {"error": str(error)})
             except ValueError as error:
                 return self.reply_json(400, {"error": str(error)})
@@ -364,7 +405,7 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
                 return self.reply_json(404, {"error": "Channel no longer exists."})
             except (CaptureUnavailable, ChannelChanged) as error:
                 return self.reply_json(409, {"error": str(error)})
-            except (AirBandUnavailable, PagingUnavailable) as error:
+            except (AirBandUnavailable, DabUnavailable, PagingUnavailable) as error:
                 return self.reply_json(503, {"error": str(error)})
             except ValueError as error:
                 return self.reply_json(400, {"error": str(error)})

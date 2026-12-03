@@ -85,6 +85,30 @@ Install SciPy alongside NumPy on the receiver. Rebuild the dashboard with `npm r
 
 The active channel selection is shared between connected tabs. In `--demo`, zoom to a 2 MHz or narrower view around **98.600 MHz** to try stereo and RDS, **98.100 MHz** for WFM mono, or **433.920 MHz** for NFM. [Channel API and stream formats](docs/api.md#channel-receiver)
 
+## Listen to DAB / DAB+
+
+Choose **DAB / DAB+ · Digital radio** in Channel and tune to the exact block
+centre (for example **216.928 MHz** for **11A**). Use a continuous capture
+that covers the block; a 2.6–4 MHz view around it works well. Select **Start DAB**,
+then choose a station when the ensemble appears. If playback is paused,
+select **Play audio**. If the receiver reports overload, lower RX gain.
+
+The receiver decodes Band III Mode I in-process from the same USRP capture as
+the spectrum. It requires SciPy and Numba for RF decoding. MP2 uses
+`libmpg123.so.0`; DAB+ uses `libfdk-aac.so.2` and `libfec.so.0` for AAC and
+Reed–Solomon respectively. On Ubuntu these are available as `libmpg123-0t64`,
+`libfdk-aac2` and `libfec0`. Missing audio libraries disable the corresponding
+stations but do not prevent ensemble discovery. Rebuild the frontend and
+restart the receiver after upgrading.
+
+**Now Playing** shows artist and title when broadcast as DL Plus tags, or the
+station's plain Dynamic Label text otherwise. The DAB card shows the
+selected station's broadcast SPI logo once it arrives; this can take several
+minutes as the ensemble rotates its data. No artwork is downloaded from the
+internet. Timed slideshows and other transmission modes are not supported. **DAB IQ**
+is still available as a separate raw baseband mode. See the
+[DAB implementation and verification notes](docs/dab.md).
+
 ## Browse receiver output
 
 Select **Output** to open the log alongside the spectrum. On narrow screens, it appears below the plots. Search across pager messages, ACARS messages, telemetry packets, and Air Band Monitor recordings, or select a type to narrow the results. The log uses UTC and has a time-range filter. Select a row to read it below the log.

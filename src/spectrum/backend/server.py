@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .bookmarks import BookmarkStore, default_bookmark_path
 from .dashboard_http import DashboardHandler
+from .demodulators.dab import available as dab_available, warmup as dab_warmup
 from .demodulators.pager import find_multimon
 from .receiver import DEFAULT_AVERAGES, MAX_AVERAGES, MAX_RATE, RX_ANTENNAS, RX_PORTS
 from .sweep import Sweep
@@ -78,6 +79,8 @@ def main():
         parser.error(f"cannot open bookmark storage: {error}")
     try:
         with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
+            if dab_available():
+                dab_warmup()
             sweep = Sweep(args, WhisperTranscriber.discover(REPO_ROOT / "build/transcription"),
                           paging_binary=find_multimon(REPO_ROOT / "build/paging/bin/multimon-ng"))
             Handler.bookmark_store = bookmarks

@@ -2,8 +2,9 @@ import {useEffect, useEffectEvent, useRef, useState} from 'react';
 import {AirBandMonitor} from './BandMonitorPanel.jsx';
 import {BroadcastDetails} from './BroadcastDetails.jsx';
 import {createChannelAudio} from './channelAudio.js';
+import {DabDetails} from './DabDetails.jsx';
 import {
-  fitsCapture, isAudioMode, MODES, NEW_CHANNEL_TAB, PRIMARY_CHANNEL_TAB, settingsFromDraft, validSettings,
+  fitsCapture, isAudioMode, isIqMode, MODES, NEW_CHANNEL_TAB, PRIMARY_CHANNEL_TAB, settingsFromDraft, validSettings,
 } from './channelSettings.js';
 import {OrbitChannels, OrbitCapture, OrbitPeer} from './OrbitChannel.jsx';
 import {SidebarPanel} from './SidebarPanel.jsx';
@@ -35,9 +36,10 @@ function ChannelForm({draft, edit, pending, active, canStart, tune, label = 'Cha
       value={`${AIRBAND_RANGE[0] / 1e6}–${AIRBAND_RANGE[1] / 1e6} MHz · ${preset.width / 1e6} MHz wide · AM`} /></label>
       : <label>Filter (kHz)<input name="filter"
       type="number" min={preset.min / 1000} max={preset.max / 1000}
-      step="0.001" required value={draft.filter_text ?? draft.filter_hz / 1000}
+      step="0.001" required readOnly={preset.min === preset.max} value={draft.filter_text ?? draft.filter_hz / 1000}
       onChange={event => edit({filter_text: event.target.value})} /></label>}
-    {audio && <label>Squelch (dBFS)<input name="squelch" type="number" min="-140" max="0" step="1" placeholder="Off"
+    {(mode === 'dab' || mode === 'iq_dab') && <p>Tune to the exact DAB block centre (11A: 216.928 MHz).</p>}
+    {audio && mode !== 'dab' && <label>Squelch (dBFS)<input name="squelch" type="number" min="-140" max="0" step="1" placeholder="Off"
       value={draft.squelch_dbfs ?? ''} onChange={event => edit({squelch_dbfs: event.target.value})} /></label>}
     {fm && <label>De-emphasis<select name="deemphasis" value={draft.deemphasis_us}
       onChange={event => edit({deemphasis_us: Number(event.target.value)}, 0)}>
@@ -46,7 +48,7 @@ function ChannelForm({draft, edit, pending, active, canStart, tune, label = 'Cha
     {!active && <button type="submit" disabled={pending || !canStart}>
       {submitLabel ?? (airband ? 'Start Air Band Monitor' : mode === 'acars' ? 'Start ACARS decoding' : mode === 'pager' ? 'Start pager decoding'
         : mode === 'telemetry' ? 'Start telemetry decoding' : mode === 'vhf_qpsk' ? 'Start Orbit LN decoding'
-          : mode === 'iq' || mode === 'iq_wide' ? 'Start IQ stream' : 'Listen')}
+          : mode === 'dab' ? 'Start DAB' : isIqMode(mode) ? 'Start IQ stream' : 'Listen')}
     </button>}
   </form>;
 }
@@ -92,7 +94,8 @@ function addedChannelOptions(settings, channel, receiver, band) {
     ...(state.channels ?? []).filter(other => other.id !== channel?.id).map(other => other.settings)];
   const duplicate = (airband || settings.mode === 'vhf_qpsk') && otherSettings.some(other =>
     other?.mode === settings.mode && other.frequency_hz === settings.frequency_hz);
-  const available = airband ? band?.available : settings.mode !== 'pager' || state.paging_available;
+  const available = airband ? band?.available : settings.mode === 'dab' ? state.dab_available
+    : settings.mode !== 'pager' || state.paging_available;
   const fits = airband || fitsCapture(settings, capture);
   const changed = !channel || channel.error || Object.keys(settings).some(key => settings[key] !== channel.settings[key]);
   return {airband, duplicate, available, fits, ready: changed && available && fits && validSettings(settings) && !duplicate};
@@ -104,7 +107,8 @@ function AddedChannelForm({channel, draft, edit, receiver, band, start}) {
     <ChannelForm draft={draft} edit={edit} pending={receiver.pending} active={Boolean(channel)}
       canStart={ready} tune={start} label={channel ? 'Edit channel' : 'New channel'} submitLabel="Start channel" />
     {duplicate && <p>This frequency and demodulator are already running.</p>}
-    {!available && !duplicate && <p>{airband ? 'Air Band Monitor is unavailable.' : 'Pager decoding is unavailable.'}</p>}
+    {!available && !duplicate && <p>{airband ? 'Air Band Monitor is unavailable.'
+      : draft.mode === 'dab' ? 'Install SciPy and Numba on the receiver to enable DAB.' : 'Pager decoding is unavailable.'}</p>}
     {available && !fits && <p>The channel must fit in the current continuous IQ capture.</p>}
   </>;
 }
@@ -148,6 +152,7 @@ function AddedChannelPanel({channel, receiver, band, playback, demo, change, ope
     : channel.applied_revision !== channel.revision ? 'Starting…' : channel.squelched ? 'Squelched' : 'Running');
   const output = {pager: 'pager', acars: 'acars', telemetry: 'telemetry'}[tune.mode];
   const stereo = tune.mode === 'wfm_stereo';
+  const dab = tune.mode === 'dab';
   const stop = () => void change(null, channel);
 
   return <>
@@ -155,8 +160,11 @@ function AddedChannelPanel({channel, receiver, band, playback, demo, change, ope
     {tune.mode === AIRBAND_MODE && band
       ? <AirBandMonitor state={band} demo={demo} active start={() => void change(tune, channel)} stop={stop}
         pending={pending} playback={playback} openOutput={openOutput} />
-      : <div className="channel-output">
-        <div role="status">{status}{Number.isFinite(channel.power_dbfs) && ` · ${channel.power_dbfs.toFixed(1)} dBFS`}</div>
+      : <div className={dab ? 'channel-output dab-card' : 'channel-output'} role={dab ? 'region' : undefined}
+        aria-label={dab ? 'DAB channel information' : undefined}>
+        {dab && <DabDetails key={channel.revision} channel={channel} />}
+        <div role="status">{status}{!dab && Number.isFinite(channel.power_dbfs) && ` · ${channel.power_dbfs.toFixed(1)} dBFS`}</div>
+        {dab && <ChannelMeasurements power={channel.power_dbfs} snr={channel.snr_db} />}
         {(stereo || tune.mode === 'wfm') && <BroadcastDetails stereo={stereo} broadcast={channel.broadcast} />}
         {channel.iq_rate_hz && <label>IQ stream URL<input readOnly
           value={new URL(`/api/listen/channels/${channel.id}/iq`, window.location.href).href}
@@ -170,6 +178,17 @@ function AddedChannelPanel({channel, receiver, band, playback, demo, change, ope
   </>;
 }
 
+function ChannelMeasurements({power, snr}) {
+  return <div className="channel-signal" role="group" aria-label="Channel measurements">
+    <dl>
+      <div><dt>Power</dt><dd>{Number.isFinite(power) ? `${power.toFixed(1)} dBFS` : '—'}</dd></div>
+      <div><dt>Est. SNR</dt><dd>{Number.isFinite(snr) ? `${snr.toFixed(1)} dB` : '—'}</dd></div>
+    </dl>
+    <meter aria-label="Channel signal level" min="-140" max="0"
+      value={Math.max(-140, Math.min(0, power ?? -140))} />
+  </div>;
+}
+
 function PrimaryChannelPanel({receiver, start, stop, openOutput, band, playback, demo}) {
   const {active, state, capture, pending, error, audio, volume, changeVolume, play, pause, draft, edit, selection} = receiver;
   const airActive = state.settings?.mode === AIRBAND_MODE;
@@ -178,12 +197,14 @@ function PrimaryChannelPanel({receiver, start, stop, openOutput, band, playback,
   const supportsAirChannel = Array.isArray(state.additional_channels);
   const ready = airDraft ? supportsAirChannel && Boolean(band?.available) && !extraAir
     : validSettings(selection) && fitsCapture(selection, capture);
-  const iq = active && ['iq', 'iq_wide'].includes(state.settings.mode);
+  const iq = active && isIqMode(state.settings.mode);
   const acars = active && state.settings.mode === 'acars';
   const pager = active && state.settings.mode === 'pager';
   const telemetry = active && state.settings.mode === 'telemetry';
   const orbit = active && state.settings.mode === 'vhf_qpsk';
+  const dab = active && state.settings.mode === 'dab';
   const pagingUnavailable = draft.mode === 'pager' && !state?.paging_available;
+  const dabUnavailable = draft.mode === 'dab' && !state?.dab_available;
   const stereo = active && state.settings.mode === 'wfm_stereo';
   const broadcast = stereo || (active && state.settings.mode === 'wfm');
   const tuning = active && (pending || state.applied_revision !== state.revision);
@@ -192,30 +213,26 @@ function PrimaryChannelPanel({receiver, start, stop, openOutput, band, playback,
   const status = active && (!fitsCapture(state.settings, capture) ? 'Waiting for the selected channel in the IQ capture'
     : state.error ? 'Demodulation paused' : tuning ? 'Starting…' : iq ? 'Streaming IQ' : acars ? 'Decoding ACARS'
       : pager ? 'Decoding POCSAG / FLEX' : telemetry ? 'Decoding telemetry'
-        : orbit ? 'Decoding Orbit LN'
+        : orbit ? 'Decoding Orbit LN' : state.settings.mode === 'dab' ? 'DAB receiver running'
       : state.squelched ? 'Squelched' : audio || 'Audio paused');
   return <>
     <ChannelForm draft={draft} edit={edit} pending={pending} active={active}
-      canStart={ready && !pagingUnavailable} tune={start} />
+      canStart={ready && !pagingUnavailable && !dabUnavailable} tune={start} />
     {airDraft && !supportsAirChannel && <p>Restart the receiver to enable the Air Band Monitor channel.</p>}
     {airDraft && extraAir && <p>Air Band Monitor is running in another channel.</p>}
     {(airDraft || airActive) && band && <AirBandMonitor state={band} demo={demo} active={airActive}
       start={() => void start(state.settings)} stop={stop}
       pending={pending} playback={playback} openOutput={openOutput} />}
     {pagingUnavailable && <p>Run <code>make paging-setup</code> and restart the receiver to enable POCSAG and FLEX.</p>}
+    {dabUnavailable && <p>Install SciPy and Numba on the receiver and restart it to enable DAB.</p>}
     {!airDraft && (!capture
       ? <p>{state?.capture ? 'Waiting for the updated spectrum capture.' : 'Zoom in until the dashboard shows Continuous capture.'}</p>
       : !ready && <p>The entire channel must fit in the current IQ capture.</p>)}
-    {active && !airActive && <div className="channel-output">
+    {active && !airActive && <div className={dab ? 'channel-output dab-card' : 'channel-output'}
+      role={dab ? 'region' : undefined} aria-label={dab ? 'DAB channel information' : undefined}>
+      {dab && <DabDetails key={state.revision} channel={state} />}
       <span role="status">{status}</span>
-      <div className="channel-signal" role="group" aria-label="Channel measurements">
-        <dl>
-          <div><dt>Power</dt><dd>{Number.isFinite(power) ? `${power.toFixed(1)} dBFS` : '—'}</dd></div>
-          <div><dt>Est. SNR</dt><dd>{Number.isFinite(snr) ? `${snr.toFixed(1)} dB` : '—'}</dd></div>
-        </dl>
-        <meter aria-label="Channel signal level" min="-140" max="0"
-          value={Math.max(-140, Math.min(0, power ?? -140))} />
-      </div>
+      <ChannelMeasurements power={power} snr={snr} />
       {broadcast && <BroadcastDetails stereo={stereo} broadcast={state.broadcast} />}
       {iq ? <label>IQ stream URL<input readOnly value={new URL('/api/listen/iq', window.location.href).href}
         onFocus={event => event.target.select()} /><span>{state.iq_rate_hz / 1000} kS/s · complex float32</span></label>

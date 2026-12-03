@@ -7,6 +7,7 @@ from src.spectrum.backend.demodulation import (
     AUDIO_RATE, DEMO_FM, DEMO_STEREO_HZ, BroadcastFM, ChannelDemodulator, DemoStereo, FrequencyTranslatedDecimator,
     demo_iq, lowpass, signal,
 )
+from src.spectrum.backend.demodulators.modes import DAB_FILTER, DAB_IQ_RATE
 from src.spectrum.backend.listening import CaptureUnavailable, IQCapture, Listening, bookmark_tune, validate_tune
 from src.spectrum.backend.rds import (
     BIT_RATE, BIT_WEIGHTS, OFFSET_C_PRIME, OFFSETS, RDS_RATE, SAMPLES_PER_BIT,
@@ -205,6 +206,27 @@ class ChannelDspTests(unittest.TestCase):
         for tone in (-125_000, 0, 125_000):
             amplitude = abs(np.mean(steady * np.exp(-2j * np.pi * tone * axis)))
             self.assertAlmostEqual(amplitude, 0.04, delta=0.001)
+
+    def test_dab_iq_keeps_edge_carriers_and_rejects_adjacent_block(self):
+        for rate in (2_000_000, 40_000_000):
+            with self.subTest(rate=rate):
+                offset = 0 if rate == 2_000_000 else -6_272_000
+                translate = FrequencyTranslatedDecimator(rate, offset, 4_000_000) if offset else None
+                dsp = ChannelDemodulator(translate.rate if translate else rate, 0, "iq_dab", DAB_FILTER, 50)
+                time = np.arange(rate // 50) / rate
+                tones = (-768_000, 768_000, 944_000)
+                mixed = sum(level * np.exp(2j * np.pi * (offset + tone) * time)
+                            for tone, level in zip(tones, (0.04, 0.04, 0.4)))
+                chunks = np.array_split(mixed.astype(np.complex64), 7)
+                samples = np.concatenate([dsp.process(translate.process(chunk) if translate else chunk)[0]
+                                          for chunk in chunks])
+                self.assertEqual(samples.dtype, np.dtype("complex64"))
+                self.assertEqual(len(samples), DAB_IQ_RATE // 50)
+                steady = samples[4096:]
+                time = np.arange(len(steady)) / DAB_IQ_RATE
+                amplitudes = [abs(np.mean(steady * np.exp(-2j * np.pi * tone * time))) for tone in tones]
+                np.testing.assert_allclose(amplitudes, (0.04, 0.04, 0), atol=0.001)
+
 
 class RdsProtocolTests(unittest.TestCase):
     def group_bits(self, group, corrupt=()):

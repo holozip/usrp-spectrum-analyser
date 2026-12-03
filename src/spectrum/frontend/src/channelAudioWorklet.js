@@ -4,9 +4,16 @@ class ChannelAudio extends AudioWorkletProcessor {
   constructor() {
     super();
     this.samples = new Float32Array(2 * 8192);
+    this.prebuffer = 2400;
     this.clear();
     this.port.onmessage = ({data}) => {
       if (data === null) {
+        this.clear();
+        return;
+      }
+      if (data.bufferFrames) {
+        this.prebuffer = data.bufferFrames;
+        this.samples = new Float32Array(2 * Math.max(8192, 3 * this.prebuffer));
         this.clear();
         return;
       }
@@ -28,7 +35,7 @@ class ChannelAudio extends AudioWorkletProcessor {
 
   process(_inputs, outputs) {
     const [left, right] = outputs[0];
-    if (this.buffering && this.count < 2 * 2400) return true;
+    if (this.buffering && this.count < 2 * this.prebuffer) return true;
     this.buffering = false;
     const length = Math.min(left.length, this.count / 2);
     for (let index = 0; index < length; index++) {

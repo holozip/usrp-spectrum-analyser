@@ -5,9 +5,9 @@ import numpy as np
 
 from .am import AmDemodulator
 from .broadcast_fm import BroadcastFmDemodulator
-from .dsp import Resampler, lowpass, signal
+from .dsp import Resampler, lowpass, lowpass_resampler, signal
 from .iq import IqDemodulator
-from .modes import BROADCAST_FM_MODES, WIDE_IQ_RATE
+from .modes import BROADCAST_FM_MODES, DAB_IQ_RATE, DAB_MODES, WIDE_IQ_RATE
 from .nfm import NarrowFmDemodulator
 from .pager import PagerDemodulator
 from .ssb import SidebandDemodulator
@@ -38,6 +38,7 @@ class ChannelDemodulator:
         # Packet decoders consume the same AM audio or narrow IQ as these modes.
         mode = {"acars": "am", "telemetry": "iq", "vhf_qpsk": "iq"}.get(mode, mode)
         self.mode = mode
+        dab = mode in DAB_MODES
         sideband_offset = {"usb": bandwidth / 2, "lsb": -bandwidth / 2}.get(mode, 0)
         self.rotation = -2 * np.pi * (offset + sideband_offset) / rate
         self.phase = 0.0
@@ -51,7 +52,7 @@ class ChannelDemodulator:
             taps = lowpass(intermediate, 0.5 * output_rate, 0.8 * output_rate)
             self.coarse.append(Resampler(taps, 1, 4, np.complex64))
             intermediate = output_rate
-        coarse = int(intermediate / 800_000)
+        coarse = 1 if dab else int(intermediate / 800_000)
         if coarse > 1:
             output_rate = intermediate / coarse
             taps = lowpass(intermediate, 0.40 * output_rate, 0.18 * output_rate)
@@ -61,18 +62,21 @@ class ChannelDemodulator:
         target = WIDE_IQ_RATE if mode == "iq_wide" else 360_000 if wide else 64_000
         channel_down = max(1, int(intermediate / target))
         channel_rate = intermediate / channel_down
-        if sideband_offset:
+        self.sideband_filter = None
+        if dab:
+            self.channel = lowpass_resampler(intermediate, DAB_IQ_RATE, bandwidth / 2, 100_000, np.complex64)
+        elif sideband_offset:
             # Select the sideband at the lower rate, where a sharp cutoff costs less.
             taps = lowpass(intermediate, 0.35 * channel_rate, 0.21 * channel_rate)
             self.sideband_filter = Resampler(lowpass(channel_rate, bandwidth / 2, 450), 1, 1, np.complex64)
         else:
             transition = 36_000 if mode == "iq_wide" else 24_000 if wide else 6_000
             taps = lowpass(intermediate, bandwidth / 2, transition)
-            self.sideband_filter = None
-        self.channel = Resampler(taps, 1, channel_down, np.complex64)
+        if not dab:
+            self.channel = Resampler(taps, 1, channel_down, np.complex64)
         noise_filter = self.sideband_filter or self.channel
         noise_filter_rate = channel_rate if sideband_offset else intermediate
-        self.noise_bandwidth = float(noise_filter_rate * np.sum(noise_filter.taps ** 2))
+        self.noise_bandwidth = float(noise_filter_rate * np.sum(noise_filter.taps ** 2) / noise_filter.up)
         self.noise_rate = intermediate
         guard = bandwidth / 2 + max(3_000, bandwidth / 5)
         edge = min(guard + max(2_500, bandwidth / 2), 0.3 * intermediate)
@@ -82,7 +86,7 @@ class ChannelDemodulator:
         self.noise_power = None
         self.snr_db = None
         self.noise_samples = 0
-        self.demodulator = _baseband_demodulator(mode, channel_rate, bandwidth, deemphasis,
+        self.demodulator = None if dab else _baseband_demodulator(mode, channel_rate, bandwidth, deemphasis,
                                                  sideband_offset, rds_station)
 
     def measure_snr(self, mixed, total_power):
@@ -126,7 +130,7 @@ class ChannelDemodulator:
         total_power = float(np.mean(np.abs(channel) ** 2))
         power = 10 * math.log10(max(1e-16, total_power))
         self.measure_snr(mixed, total_power)
-        return self.demodulator.process(channel), power
+        return (channel if self.demodulator is None else self.demodulator.process(channel)), power
 
     def snapshot(self):
         return self.demodulator.snapshot() if self.mode in BROADCAST_FM_MODES else None

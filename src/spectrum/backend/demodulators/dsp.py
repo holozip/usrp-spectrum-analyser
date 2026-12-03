@@ -37,8 +37,8 @@ def lowpass(rate, cutoff, transition):
 class FrequencyTranslatedDecimator:
     """Translate a narrow slice of RF before decimating without a full-rate oscillator."""
 
-    def __init__(self, rate, offset):
-        down = max(1, int(rate / 2_000_000))
+    def __init__(self, rate, offset, minimum_rate=2_000_000):
+        down = max(1, int(rate / minimum_rate))
         self.rate = rate / down
         rotation = -2 * np.pi * offset / rate
         taps = lowpass(rate, self.rate / 2, .8 * self.rate)

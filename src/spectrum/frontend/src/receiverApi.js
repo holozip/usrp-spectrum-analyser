@@ -65,6 +65,11 @@ export function writeOrbitPeer(frequency_hz) {
   return configureReceiver('/api/listen/orbit-peer', {frequency_hz}, 'Could not tune the Orbit peer');
 }
 
+export function writeDabStation(station, revision, channelId) {
+  const path = channelId == null ? '/api/listen' : `/api/listen/channels/${channelId}`;
+  return configureReceiver(`${path}/dab-station`, {station, revision}, 'Could not select the DAB station');
+}
+
 export function controlOrbitCapture(action, {revision, orbitGeneration} = {}) {
   return configureReceiver('/api/listen/orbit-capture', {action, revision, orbit_generation: orbitGeneration},
     'Orbit capture request failed');

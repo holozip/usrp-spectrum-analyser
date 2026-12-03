@@ -15,6 +15,8 @@ from .demodulation import (
     FrequencyTranslatedDecimator, signal,
 )
 from .demodulators.acars import AcarsDecoder
+from .demodulators.dab import DabReceiver, available as dab_available
+from .demodulators.modes import DAB_MODES
 from .demodulators.orbit.mac import orbit_mac_role, orbit_peer
 from .demodulators.orbit.receiver import OrbitReceiver
 from .demodulators.pager import PAGING_SETUP, PagingDecoder
@@ -43,7 +45,7 @@ class Tune:
     def audio_channels(self):
         if self.iq_rate_hz or self.mode in ("acars", "pager", "telemetry", "vhf_qpsk", AIRBAND_MODE):
             return 0
-        return 2 if self.mode == "wfm_stereo" else 1
+        return 2 if self.mode in ("wfm_stereo", "dab") else 1
 
     @property
     def iq_rate_hz(self):
@@ -88,6 +90,10 @@ class ChannelChanged(ValueError):
 
 
 class PagingUnavailable(ValueError):
+    pass
+
+
+class DabUnavailable(ValueError):
     pass
 
 
@@ -172,6 +178,9 @@ class Listening:
         self.snr = None
         self.squelched = False
         self.broadcast = None
+        self.dab = None
+        self.dab_logo = None
+        self.dab_station = None
         self.rds_station = None
         self.acars_messages = deque(maxlen=ACARS_LOG_LIMIT)
         self.acars_revision = 0
@@ -197,7 +206,7 @@ class Listening:
                 "audio_rate_hz": AUDIO_RATE,
                 "iq_rate_hz": self.request.iq_rate_hz if self.request else None,
                 "audio_channels": self.request.audio_channels if self.request else 0,
-                "audio_epoch": self.epoch, "broadcast": self.broadcast,
+                "audio_epoch": self.epoch, "broadcast": self.broadcast, "dab": self.dab,
                 "error": band["error"] if band else self.error}
 
     def snapshot(self):
@@ -212,6 +221,7 @@ class Listening:
                     "capture": asdict(capture) if capture else None, "window": capture.window if capture else None,
                     "acars_revision": self.acars_revision,
                     "paging_available": self.paging_binary is not None, "paging_revision": self.paging_revision,
+                    "dab_available": dab_available() and signal is not None,
                     "telemetry_revision": self.telemetry_revision,
                     "vhf_qpsk_revision": self.vhf_qpsk_revision,
                     "orbit_generation": self.orbit_generation,
@@ -222,6 +232,47 @@ class Listening:
     def channel(self, channel_id):
         with self.condition:
             return self.extra_channels.get(channel_id)
+
+    def select_dab_station(self, station, revision):
+        with self.condition:
+            if revision != self.revision or not self.request or self.request.mode != "dab":
+                raise ChannelChanged("The DAB channel changed. Select the station again.")
+            if station is not None:
+                selected = next((item for item in (self.dab or {}).get("stations", []) if item["id"] == station), None)
+                if not selected:
+                    raise ValueError("That station is not in the current DAB ensemble.")
+                if not self.dab["codecs"][selected["codec"]]:
+                    raise DabUnavailable("The receiver is missing the audio codec for that station.")
+            if station != self.dab_station:
+                self.dab_station = station
+                self.dab_logo = None
+                self.frames.clear()
+                self.append(b"")
+                if self.dab:
+                    self.dab = {**self.dab, "selected": station, "audio_locked": False, "now_playing": None,
+                                "station_logo": None}
+            return self.channel_snapshot()
+
+    def read_dab_station(self):
+        with self.condition:
+            return self.dab_station
+
+    def station_logo(self, logo_id):
+        with self.condition:
+            logo = self.dab_logo
+            return logo if logo and logo.id == logo_id else None
+
+    def publish_dab(self, revision, epoch, station, pcm, power, snr, info, logo=None):
+        with self.condition:
+            if (revision, epoch, station) != (self.revision, self.epoch, self.dab_station):
+                return
+            self.applied_revision = revision
+            self.power = round(power, 1)
+            self.snr = round(snr, 1) if snr is not None else None
+            self.dab = {**info, "station_logo": logo.snapshot() if logo else None}
+            self.dab_logo = logo
+            for offset in range(0, len(pcm), 8192):
+                self.append(pcm[offset:offset + 8192])
 
     def sessions(self):
         with self.condition:
@@ -377,6 +428,8 @@ class Listening:
                     self.band_monitor.configure(AIRBAND_PRESET)
                 elif request.mode == "pager" and self.paging_binary is None:
                     raise PagingUnavailable(PAGING_SETUP)
+                elif request.mode == "dab" and not (dab_available() and signal is not None):
+                    raise DabUnavailable("Install SciPy and Numba on the receiver to enable DAB.")
                 previous = (self.request, *self.additional_channels)
                 check = tuple(channel for channel in (request, *additional_channels)
                               if channel not in previous) if editing_list else (request,)
@@ -414,6 +467,7 @@ class Listening:
         if self.request and self.request.mode == AIRBAND_MODE and (not request or request.mode != AIRBAND_MODE):
             self.band_monitor.configure(None)
         self.request = request
+        self.dab_station = None
         self.additional_channels = additional_channels
         if (request and request.mode == "vhf_qpsk") or any(
                 channel and channel.mode == "vhf_qpsk" for channel in previous_channels):
@@ -445,6 +499,8 @@ class Listening:
             self.epoch += 1
             self.applied_revision = self.power = self.snr = None
             self.squelched = False
+            self.dab = None
+            self.dab_logo = None
             if keep_rds:
                 self.mark_rds_unlocked()
             else:
@@ -564,6 +620,8 @@ class Listening:
             if revision == self.revision and epoch == self.epoch:
                 self.frames.clear()
                 self.power = self.snr = None
+                self.dab = None
+                self.dab_logo = None
                 self.mark_rds_unlocked()
                 self.append(b"")
 
@@ -710,6 +768,7 @@ class ChannelWorker:
         telemetry = None
         vhf_qpsk = None
         translate = None
+        dab = None
         try:
             while not self.stopping.is_set():
                 try:
@@ -723,6 +782,9 @@ class ChannelWorker:
                     pager.close()
                     pager = None
                 if request is None:
+                    if dab is not None:
+                        dab.close()
+                        dab = None
                     continue
                 try:
                     if block is None:
@@ -739,14 +801,18 @@ class ChannelWorker:
                             pager.close()
                             pager = None
                     if missed or version != block_version:
+                        if dab is not None:
+                            dab.close()
+                            dab = None
                         if orbit_channels:
                             vhf_qpsk = OrbitReceiver(capture, request, orbit_channels, clock_origin, sample_offset)
                         else:
                             vhf_qpsk = None
                             rate, offset = capture.rate_hz, request.frequency_hz - capture.center_hz
                             translate = None
-                            if self.listening.parent is not None and rate >= 8_000_000:
-                                translate = FrequencyTranslatedDecimator(rate, offset)
+                            if (self.listening.parent is not None or request.mode in DAB_MODES) and rate >= 8_000_000:
+                                minimum_rate = 4_000_000 if request.mode in DAB_MODES else 2_000_000
+                                translate = FrequencyTranslatedDecimator(rate, offset, minimum_rate)
                                 rate, offset = translate.rate, 0
                             dsp = ChannelDemodulator(rate, offset,
                                                      request.mode, request.filter_hz, request.deemphasis_us,
@@ -755,6 +821,8 @@ class ChannelWorker:
                         telemetry = TelemetryDecoder() if request.mode == "telemetry" else None
                         if request.mode == "pager":
                             pager = PagingDecoder(self.listening.paging_binary)
+                        if request.mode == "dab":
+                            dab = DabReceiver()
                         version = block_version
                     previous = serial
                     if vhf_qpsk is not None:
@@ -762,7 +830,13 @@ class ChannelWorker:
                         self.listening.publish(revision, epoch, b"", power, False, snr=snr, vhf_qpsk=records)
                         continue
                     output, power = dsp.process(translate.process(samples) if translate else samples)
-                    if pager is not None:
+                    if dab is not None:
+                        station = self.listening.read_dab_station()
+                        dab.select(station)
+                        pcm = dab.process(output)
+                        self.listening.publish_dab(revision, epoch, station, pcm, power, dsp.snr_db,
+                                                   dab.snapshot(), dab.station_logo())
+                    elif pager is not None:
                         self.listening.publish_pages(revision, epoch, pager.read())
                         pager.feed(output)
                         self.listening.publish(revision, epoch, b"", power, False, snr=dsp.snr_db)
@@ -783,5 +857,7 @@ class ChannelWorker:
                 except Exception as error:
                     self.listening.fail(revision, epoch, error)
         finally:
+            if dab is not None:
+                dab.close()
             if pager is not None:
                 pager.close()

@@ -65,6 +65,22 @@ p { color: #a7babd; margin: 5px 0 0; }
 .orbit-capture-actions a { color: #b7ffeb; }
 .orbit-capture-file { overflow-wrap: anywhere; font: .72rem ui-monospace, monospace; }
 .broadcast-details { display: grid; gap: 8px; }
+.dab-card { padding: 14px; border: 1px solid #3e5559; border-radius: 12px; background: #1a272b; }
+.dab-details { display: grid; gap: 10px; min-width: 0; }
+.dab-card-heading { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 6px; }
+.dab-card-heading h3 { margin: 2px 0 0; color: #ecf4f3; font-size: 1.1rem; overflow-wrap: anywhere; }
+.dab-card-ensemble { margin: 0; color: #79e4ce; font-size: .76rem; }
+.dab-codec-badge { padding: 4px 7px; border: 1px solid #496262; border-radius: 6px; color: #c2dfdc; white-space: nowrap; }
+.dab-card select { width: 100%; min-width: 0; padding: 6px 8px; color: #ecf4f3; background: #243136;
+  border: 1px solid #53676b; border-radius: 5px; font: inherit; }
+.dab-now-playing { display: flex; align-items: center; gap: 10px; padding: 10px; overflow-wrap: anywhere;
+  border-radius: 7px; background: #111b1e; border-left: 2px solid #66dec5; }
+.dab-station-logo { display: block; flex: none; width: clamp(48px, 21%, 96px); height: auto;
+  aspect-ratio: 1; object-fit: contain; border-radius: 6px; }
+.dab-now-playing-text { min-width: 0; }
+.dab-now-playing h3 { color: #a7babd; font-size: .76rem; margin: 0 0 4px; }
+.dab-now-playing strong, .dab-now-playing p { color: #ecf4f3; }
+.dab-now-playing p, .dab-audio-status { margin: 0; }
 .broadcast-details .broadcast-stereo { margin: 0; color: #79e4ce; }
 .fm-pilot-readings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; }
 .fm-pilot-readings dd { margin: 3px 0 0; color: #ecf4f3; font-weight: 600; font-variant-numeric: tabular-nums; }

@@ -242,6 +242,81 @@ test('Wide IQ opens a 480 kS/s stream with the advertised passband', async ({pag
   }
 });
 
+test('DAB discovers an ensemble before offering station playback', async ({page, request}) => {
+  const listen = await (await request.get('/api/listen')).json();
+  test.skip(!listen.dab_available, 'DAB requires SciPy and Numba');
+  await stopReceiver(request);
+  try {
+    expect((await request.post('/api/focus', {data: [215978000, 217878000]})).ok()).toBe(true);
+    await page.goto('/');
+    await page.getByRole('button', {name: 'Channel', exact: true}).click();
+    const panel = page.getByRole('complementary', {name: 'Channel controls'});
+    await panel.getByLabel('Frequency (MHz)').fill('216.928');
+    await panel.getByLabel('Demodulator').selectOption('dab');
+    await expect(panel.getByLabel('Filter (kHz)')).toHaveValue('1640');
+    await panel.getByRole('button', {name: 'Start DAB'}).click();
+    await expect(panel.getByText('Searching for a DAB ensemble…')).toBeVisible();
+    await expect(panel.getByRole('status')).toHaveText('DAB receiver running');
+    const state = await (await request.get('/api/listen')).json();
+    expect(state.audio_channels).toBe(2);
+    expect(state.dab.locked).toBe(false);
+    const stale = await request.post('/api/listen/dab-station', {data: {station: null, revision: state.revision - 1}});
+    expect(stale.status()).toBe(409);
+    const noStation = await request.post('/api/listen/dab-station',
+      {data: {station: 'C234:3', revision: state.revision}});
+    expect(noStation.status()).toBe(400);
+  } finally {
+    await stopReceiver(request);
+  }
+});
+
+test('DAB card shows the selected station logo, tagged fields, and plain radio text fallback', async ({page, request}) => {
+  await stopReceiver(request);
+  const focus = [215978000, 217878000];
+  expect((await request.post('/api/focus', {data: focus})).ok()).toBe(true);
+  await expect.poll(async () => (await (await request.get('/api/listen')).json()).capture?.focus).toEqual(focus);
+  const settings = {mode: 'dab', frequency_hz: 216928000, filter_hz: 1640000, squelch_dbfs: null, deemphasis_us: 50};
+  let nowPlaying = {title: null, artist: null, text: 'Station text'};
+  const logoId = 'a'.repeat(64);
+  let logo = null;
+  await page.route(`**/api/listen/dab-logo/${logoId}`, route => route.fulfill({contentType: 'image/png',
+    body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=', 'base64')}));
+  await page.route('**/api/sweep', async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    Object.assign(data.listen, {settings, dab_available: true, revision: 1, applied_revision: 1,
+      dab: {locked: true, ensemble: 'Test Ensemble', selected: 'C234:3', audio_locked: true, codecs: {dab: true, 'dab+': true},
+        stations: [{id: 'C234:3', label: 'Test Station', codec: 'dab', bitrate_kbps: 80}],
+        now_playing: nowPlaying, station_logo: logo}});
+    await route.fulfill({response, json: data});
+  });
+  try {
+    await page.goto('/');
+    const card = page.getByRole('region', {name: 'DAB channel information'});
+    const details = card.getByRole('region', {name: 'Now Playing'});
+    await expect(card.getByText('Test Ensemble')).toBeVisible();
+    await expect(card.getByRole('combobox', {name: 'Station', exact: true})).toBeVisible();
+    await expect(card.getByRole('group', {name: 'Channel measurements'})).toBeVisible();
+    await expect(card.getByRole('button', {name: 'Play audio'})).toBeVisible();
+    await expect(details.getByText('Station text')).toBeVisible();
+    await expect(details.getByRole('img')).toHaveCount(0);
+    logo = {id: logoId, width: 1, height: 1};
+    const image = details.getByRole('img', {name: 'Test Station broadcast logo'});
+    await expect(image).toBeVisible();
+    await expect.poll(() => image.evaluate(element => element.naturalWidth)).toBe(1);
+    nowPlaying = {title: '<Test Track>', artist: 'Test Artist', text: 'Station text'};
+    await expect(details.getByText('<Test Track>', {exact: true})).toBeVisible();
+    await expect(details.getByText('Test Artist')).toBeVisible();
+    await expect(details.getByText('Station text')).toHaveCount(0);
+    nowPlaying = null;
+    logo = null;
+    await expect(details.getByText('Waiting for broadcast text…')).toBeVisible();
+    await expect(image).toHaveCount(0);
+  } finally {
+    await stopReceiver(request);
+  }
+});
+
 test('additional channels run different demodulators and can be stopped independently', async ({page, request}) => {
   await stopReceiver(request);
   const focus = [97800000, 99000000];
@@ -419,7 +494,10 @@ test('channel selection and demodulation reuse the running IQ capture', async ({
     const spectrum = page.locator('#plot');
     const surveyLabel = await spectrum.getAttribute('aria-label');
     await expect(panel.getByLabel('Frequency (MHz)')).toHaveValue('98.4');
-    await expect(panel.getByLabel('Demodulator').locator('option')).toHaveCount(13);
+    const modeOptions = panel.getByLabel('Demodulator').locator('option');
+    expect(await modeOptions.evaluateAll(options => options.map(option => option.value))).toEqual(expect.arrayContaining([
+      'usb', 'lsb', 'nfm', 'wfm', 'wfm_stereo', 'am', 'acars', 'pager', 'telemetry', 'vhf_qpsk', 'air_band_monitor', 'iq', 'iq_wide',
+    ]));
     const plot = await spectrum.boundingBox();
     expect((await panel.boundingBox()).x).toBeGreaterThanOrEqual(plot.x + plot.width);
     await page.mouse.click(plot.x + 58 + (plot.width - 78) * 0.25, plot.y + plot.height / 2);

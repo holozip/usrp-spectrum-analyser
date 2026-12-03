@@ -30,6 +30,8 @@ export function createChannelAudio(volume, setStatus, url = '/api/listen/audio')
     if (!response.ok || !response.body) throw new Error('Channel audio is temporarily unavailable');
     const channels = Number(response.headers.get('X-Audio-Channels') || 1);
     if (channels !== 1 && channels !== 2) throw new Error('Unsupported audio format');
+    const bufferMs = Number(response.headers.get('X-Audio-Buffer-Ms') || 50);
+    node.port.postMessage({bufferFrames: Math.min(12000, Math.max(2400, bufferMs * AUDIO_RATE / 1000 || 2400))});
     const reader = response.body.getReader();
     let remainder = new Uint8Array();
     let epoch;
