@@ -252,12 +252,28 @@ test('one IQ mode streams narrow, DAB-width, and full-view passbands', async ({p
     await expect(panel.getByRole('status')).toHaveText('Streaming IQ');
     expect(await streamRate()).toBe('2048000');
 
-    await panel.getByRole('button', {name: 'Use spectrum view'}).click();
+    await expect(panel.getByRole('button', {name: 'Use spectrum view'})).toHaveCount(0);
+    const spectrum = page.getByRole('group', {name: 'Spectrum channel markers'});
+    const upperEdge = spectrum.getByRole('slider', {name: /upper filter edge/});
+    const plot = await spectrum.boundingBox();
+    const upper = await upperEdge.boundingBox();
+    await page.mouse.move(upper.x + upper.width / 2, upper.y + upper.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(plot.x + plot.width + upper.width, upper.y + upper.height / 2, {steps: 5});
+    await page.mouse.up();
     await expect(filter).toHaveValue('2000');
     await expect(filter).toHaveAttribute('max', '2000');
     await expect(panel.getByText('2.4 MS/s · complex float32', {exact: true})).toBeVisible();
     await expect(panel.getByRole('status')).toHaveText('Streaming IQ');
     expect(await streamRate()).toBe('2400000');
+
+    const lower = await spectrum.getByRole('slider', {name: /lower filter edge/}).boundingBox();
+    await page.mouse.move(lower.x + lower.width / 2, lower.y + lower.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(lower.x + lower.width / 2 + plot.width / 4, lower.y + lower.height / 2, {steps: 5});
+    await page.mouse.up();
+    await expect.poll(async () => Number(await filter.inputValue())).toBeCloseTo(1000, -1);
+    await expect(panel.getByLabel('Frequency (MHz)')).toHaveValue('154.7823');
 
     await filter.fill('40');
     await expect(panel.getByText('48 kS/s · complex float32', {exact: true})).toBeVisible();
@@ -409,6 +425,9 @@ test('additional channels run different demodulators and can be stopped independ
     await iqMarker.press('ArrowRight');
     await expect(iqTab).toHaveAttribute('aria-selected', 'true');
     await expect.poll(async () => (await listen()).channels[1].settings.frequency_hz).toBe(98600100);
+    await spectrumMarkers.getByRole('slider', {name: /IQ upper filter edge/}).press('ArrowRight');
+    await expect(iq.getByLabel('Filter (kHz)')).toHaveValue('160.2');
+    await expect(iq.getByLabel('Frequency (MHz)')).toHaveValue('98.6001');
 
     const amMarker = waterfallMarkers.getByRole('button', {name: 'Tune 98.25 MHz · AM'});
     await expect(waterfallMarkers).toHaveText('');
@@ -637,8 +656,18 @@ test('channel selection and demodulation reuse the running IQ capture', async ({
     expect(iqFrame).toBeGreaterThan(0);
     expect((await listenState()).capture).toEqual(originalCapture);
     await panel.getByRole('button', {name: 'Stop IQ stream'}).click();
+    await expect(panel.getByRole('button', {name: 'Start IQ stream'})).toBeEnabled();
     await expect(panel.getByLabel('Frequency (MHz)')).toHaveValue('98.1');
     expect((await listenState()).capture).toEqual(originalCapture);
+
+    await panel.getByLabel('Demodulator').selectOption('usb');
+    const edges = page.getByRole('group', {name: 'Spectrum channel markers'}).getByRole('slider');
+    await expect(edges).toHaveCount(1);
+    await expect(edges).toHaveAccessibleName(/USB upper filter edge/);
+    await edges.press('ArrowRight');
+    await expect(panel.getByLabel('Filter (kHz)')).toHaveValue('2.71');
+    await expect(panel.getByLabel('Frequency (MHz)')).toHaveValue('98.1');
+    expect((await listenState()).settings).toBeNull();
 
     expect((await request.post('/api/focus', {data: [433500000, 434300000]})).ok()).toBe(true);
     await expect.poll(async () => (await listenState()).capture?.center_hz).toBe(433900000);

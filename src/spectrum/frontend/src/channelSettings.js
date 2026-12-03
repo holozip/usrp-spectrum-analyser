@@ -57,6 +57,15 @@ export function snapFrequency(frequency, {min, max, step}) {
   return Math.max(min, Math.min(max, Math.round(frequency / step) * step));
 }
 
+export function filterLimits(settings, [low, high]) {
+  const {min, max} = MODES[settings.mode];
+  const lower = settings.frequency_hz - low;
+  const upper = high - settings.frequency_hz;
+  const room = settings.mode === 'usb' ? upper : settings.mode === 'lsb' ? lower : 2 * Math.min(lower, upper);
+  const limit = Math.min(max, Math.floor(room));
+  return min < limit ? {min, max: limit, step: 1} : null;
+}
+
 export function defaultChannelSetting(frequency, mode, bandwidth) {
   frequency ??= 98100000;
   mode ??= frequency >= 87500000 && frequency <= 108000000 ? 'wfm' : 'nfm';
@@ -107,11 +116,10 @@ export function fitsCapture(selection, capture) {
   return low >= capture.window[0] && high <= capture.window[1];
 }
 
-export function iqViewSetting(view, capture) {
+export function iqViewWidth(view, capture) {
   if (!capture || !view) return null;
   const low = Math.max(view[0], capture.window[0]);
   const high = Math.min(view[1], capture.window[1]);
-  const frequency_hz = Math.round((low + high) / 2);
-  const filter_hz = Math.min(MODES.iq.max, Math.floor(2 * Math.min(frequency_hz - low, high - frequency_hz)));
-  return filter_hz >= MODES.iq.min ? {frequency_hz, filter_hz} : null;
+  const width = Math.min(MODES.iq.max, Math.floor(high - low));
+  return width >= MODES.iq.min ? width : null;
 }

@@ -1,7 +1,7 @@
 import {useEffect, useEffectEvent, useRef, useState} from 'react';
 import {createChannelAudio} from './channelAudio.js';
 import {
-  channelTabId, channelTitle, defaultChannelSetting, fitsCapture, frequencyLimits, iqViewSetting, isAudioMode, isLegacyOrbitMode,
+  channelTabId, channelTitle, defaultChannelSetting, filterLimits, fitsCapture, frequencyLimits, iqViewWidth, isAudioMode, isLegacyOrbitMode,
   MODES, NEW_CHANNEL_TAB, PRIMARY_CHANNEL_TAB, settingsFromDraft, snapFrequency, validSettings,
 } from './channelSettings.js';
 import {writeChannelSetting, writeExtraChannel, writeOrbitPeer} from './receiverApi.js';
@@ -70,10 +70,10 @@ export function useChannelReceiver(receiverState, confirmSetting, surveyView, re
   const selectedTab = tabs.find(tab => tab.id === requestedTab)?.id ?? tabs[0].id;
   const markers = tabs.filter(tab => (tab.running || tab.id === selectedTab) && validSettings(tab.settings))
     .map(tab => {
-      const fixed = tab.settings.mode === AIRBAND_MODE;
-      const limits = !fixed && (!tab.running || capture)
-        ? frequencyLimits(tab.settings, tab.running ? capture.window : FULL_RANGE) : null;
-      return {...tab, limits: limits && limits.min <= limits.max ? limits : null};
+      const bounds = tab.running ? capture?.window : FULL_RANGE;
+      const limits = bounds && tab.settings.mode !== AIRBAND_MODE ? frequencyLimits(tab.settings, bounds) : null;
+      return {...tab, limits: limits && limits.min <= limits.max ? limits : null,
+        filterLimits: bounds ? filterLimits(tab.settings, bounds) : null};
     });
 
   function edit(fields, delay = 250) {
@@ -312,24 +312,35 @@ export function useChannelReceiver(receiverState, confirmSetting, surveyView, re
     }
   }
 
-  async function tuneMarker(id, frequency) {
-    const marker = markers.find(item => item.id === id);
-    if (!marker?.limits || sending.current) return false;
-    const frequency_hz = snapFrequency(frequency, marker.limits);
-    if (frequency_hz === marker.settings.frequency_hz) return true;
-    if (id === NEW_CHANNEL_TAB) {
-      editNew({frequency_hz, frequency_text: undefined});
-      return true;
-    }
+  async function applyMarker(marker, field, value) {
+    if (sending.current) return false;
+    if (value === marker.settings[field]) return true;
     if (!marker.running) {
-      edit({frequency_hz, frequency_text: undefined});
+      const text = field === 'frequency_hz' ? 'frequency_text' : 'filter_text';
+      const change = marker.id === NEW_CHANNEL_TAB ? editNew : edit;
+      change({[field]: value, [text]: undefined});
       return true;
     }
-    const next = {...marker.settings, frequency_hz};
+    const next = {...marker.settings, [field]: value};
     if (marker.channel) return configureExtra(next, marker.channel);
     const result = await configure(next, false, {expectedRevision: revision});
     if (result) setLiveEdit(null);
     return result;
+  }
+
+  function tuneMarker(id, frequency) {
+    const marker = markers.find(item => item.id === id);
+    return marker?.limits ? applyMarker(marker, 'frequency_hz', snapFrequency(frequency, marker.limits)) : false;
+  }
+
+  function resizeMarker(id, width, original) {
+    const marker = markers.find(item => item.id === id);
+    if (!marker?.filterLimits) return false;
+    if (['mode', 'frequency_hz', 'filter_hz'].some(field => marker.settings[field] !== original[field])) {
+      setError('The channel selection changed. Resize the filter again.');
+      return false;
+    }
+    return applyMarker(marker, 'filter_hz', snapFrequency(width, marker.filterLimits));
   }
 
   const shown = state?.settings ?? selection;
@@ -338,8 +349,9 @@ export function useChannelReceiver(receiverState, confirmSetting, surveyView, re
   const channels = [...markers.map(marker => marker.settings), ...additional]
     .filter(settings => settings.mode !== AIRBAND_MODE);
   return {selection, active, hasActive: active || extras.length > 0, state, capture, pending, error, configure,
-    iqView: iqViewSetting(surveyView ?? capture?.focus, capture),
-    configureExtra, configureOrbitPeer, tuneAt, tuneMarker, volume, audio, draft, edit, channels, tabs, markers, selectedTab, selectTab,
+    iqViewWidth: iqViewWidth(surveyView ?? capture?.focus, capture),
+    configureExtra, configureOrbitPeer, tuneAt, tuneMarker, resizeMarker, volume, audio, draft, edit, channels, tabs, markers,
+    selectedTab, selectTab,
     newDraft, addChannel, editNew, finishAdding, closeChannelTab,
     setOrbitChannels: (primary, channels) => configure(primary, false, {additionalChannels: channels, expectedRevision: revision}),
     selectBookmark, selectBookmarkTab,

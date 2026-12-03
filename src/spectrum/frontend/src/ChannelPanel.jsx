@@ -11,14 +11,13 @@ import {SidebarPanel} from './SidebarPanel.jsx';
 import {SidebarTabs, SidebarTabPanel} from './SidebarTabs.jsx';
 import {AIRBAND_MODE, AIRBAND_RANGE} from './spectrumData.js';
 
-function ChannelForm({draft, edit, pending, active, canStart, tune, iqView, label = 'Channel settings', submitLabel}) {
+function ChannelForm({draft, edit, pending, active, canStart, tune, iqViewWidth, label = 'Channel settings', submitLabel}) {
   const mode = draft.mode;
   const preset = MODES[mode];
   const airband = mode === AIRBAND_MODE;
   const fm = mode === 'nfm' || mode === 'wfm' || mode === 'wfm_stereo';
   const audio = isAudioMode(mode);
-  const iq = isIqMode(mode);
-  const filterMax = iq && iqView ? iqView.filter_hz : preset.max;
+  const filterMax = isIqMode(mode) ? iqViewWidth ?? preset.max : preset.max;
 
   function submit(event) {
     event.preventDefault();
@@ -40,8 +39,6 @@ function ChannelForm({draft, edit, pending, active, canStart, tune, iqView, labe
       type="number" min={preset.min / 1000} max={filterMax / 1000}
       step="0.001" required readOnly={preset.min === preset.max} value={draft.filter_text ?? draft.filter_hz / 1000}
       onChange={event => edit({filter_text: event.target.value})} /></label>}
-    {iq && iqView && <button type="button" disabled={pending} onClick={() => edit({...iqView,
-      frequency_text: undefined, filter_text: undefined}, 0)}>Use spectrum view</button>}
     {mode === 'dab' && <p>Tune to the exact DAB block centre (11A: 216.928 MHz).</p>}
     {audio && mode !== 'dab' && <label>Squelch (dBFS)<input name="squelch" type="number" min="-140" max="0" step="1" placeholder="Off"
       value={draft.squelch_dbfs ?? ''} onChange={event => edit({squelch_dbfs: event.target.value})} /></label>}
@@ -109,7 +106,7 @@ function AddedChannelForm({channel, draft, edit, receiver, band, start}) {
   const {airband, duplicate, available, fits, ready} = addedChannelOptions(settingsFromDraft(draft), channel, receiver, band);
   return <>
     <ChannelForm draft={draft} edit={edit} pending={receiver.pending} active={Boolean(channel)}
-      canStart={ready} tune={start} iqView={receiver.iqView}
+      canStart={ready} tune={start} iqViewWidth={receiver.iqViewWidth}
       label={channel ? 'Edit channel' : 'New channel'} submitLabel="Start channel" />
     {duplicate && <p>This frequency and demodulator are already running.</p>}
     {!available && !duplicate && <p>{airband ? 'Air Band Monitor is unavailable.'
@@ -226,7 +223,7 @@ function PrimaryChannelPanel({receiver, start, stop, openOutput, band, playback,
       : state.squelched ? 'Squelched' : audio || 'Audio paused');
   return <>
     <ChannelForm draft={draft} edit={edit} pending={pending} active={active}
-      canStart={ready && !pagingUnavailable && !dabUnavailable} tune={start} iqView={receiver.iqView} />
+      canStart={ready && !pagingUnavailable && !dabUnavailable} tune={start} iqViewWidth={receiver.iqViewWidth} />
     {airDraft && !supportsAirChannel && <p>Restart the receiver to enable the Air Band Monitor channel.</p>}
     {airDraft && extraAir && <p>Air Band Monitor is running in another channel.</p>}
     {(airDraft || airActive) && band && <AirBandMonitor state={band} demo={demo} active={airActive}

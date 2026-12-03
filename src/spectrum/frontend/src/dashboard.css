@@ -127,6 +127,18 @@ p { color: #a7babd; margin: 5px 0 0; }
 .channel-marker-handle[aria-pressed="true"], .channel-marker-handle:hover { color: #101519; background: var(--channel-color); }
 .channel-markers[data-surface="Waterfall"] .channel-marker-handle { padding: 0; border: 0; background: transparent; }
 .channel-marker-handle:focus-visible { outline: 2px solid #ecf4f3; outline-offset: -3px; }
+.channel-resize-preview { position: absolute; inset-block: 0; box-sizing: border-box;
+  background: color-mix(in srgb, var(--channel-color) 18%, transparent); border-inline: 1px solid var(--channel-color); }
+.channel-marker .channel-filter-edge { pointer-events: auto; position: absolute; box-sizing: border-box;
+  padding: 0; border: 1px solid var(--channel-color); border-radius: 4px; background: #171f23;
+  color: var(--channel-color); cursor: ew-resize; touch-action: none; user-select: none; }
+.channel-filter-edge::before { content: ''; position: absolute; top: -4px; bottom: -4px;
+  left: var(--filter-edge); width: 1px; background: var(--channel-color); }
+.channel-filter-edge::after { content: ''; position: absolute; inset: 5px 6px;
+  border-inline: 1px solid currentColor; }
+.channel-marker .channel-filter-edge:hover, .channel-filter-edge:focus-visible { color: #101519; background: var(--channel-color); }
+.channel-filter-edge:focus-visible { outline: 2px solid #ecf4f3; outline-offset: 2px; }
+.channel-filter-edge[aria-disabled="true"] { opacity: .55; }
 .band-monitor-waterfall-range { position: absolute; inset-block: 0; box-sizing: border-box; pointer-events: none;
   border: 0 solid #c1a9ff80;
   border-top: 2px solid #c1a9ffb0; }
