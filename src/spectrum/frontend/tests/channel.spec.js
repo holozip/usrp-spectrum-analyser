@@ -215,7 +215,7 @@ test('ACARS shows new messages and keeps the log visible after stopping', async 
   }
 });
 
-test('IQ changes stream sample rate when the filter crosses 40 kHz', async ({page, request}) => {
+test('one IQ mode streams narrow, DAB-width, and full-view passbands', async ({page, request}) => {
   const streamRate = () => page.evaluate(async () => {
     const controller = new AbortController();
     try {
@@ -227,13 +227,13 @@ test('IQ changes stream sample rate when the filter crosses 40 kHz', async ({pag
   });
   await stopReceiver(request);
   try {
-    expect((await request.post('/api/focus', {data: [154000000, 155000000]})).ok()).toBe(true);
+    expect((await request.post('/api/focus', {data: [153782300, 155782300]})).ok()).toBe(true);
     await page.goto('/');
     await page.getByRole('button', {name: 'Channel', exact: true}).click();
     const panel = page.getByRole('complementary', {name: 'Channel controls'});
     await panel.getByLabel('Frequency (MHz)').fill('154.7823');
     const demodulator = panel.getByLabel('Demodulator');
-    await expect(demodulator.locator('option[value="iq_wide"]')).toHaveCount(0);
+    await expect(demodulator.locator('option[value^="iq"]')).toHaveCount(1);
     await demodulator.selectOption('iq');
     const filter = panel.getByLabel('Filter (kHz)');
     await expect(filter).toHaveValue('25');
@@ -246,6 +246,18 @@ test('IQ changes stream sample rate when the filter crosses 40 kHz', async ({pag
     await expect(panel.getByText('480 kS/s · complex float32', {exact: true})).toBeVisible();
     await expect(panel.getByRole('status')).toHaveText('Streaming IQ');
     expect(await streamRate()).toBe('480000');
+
+    await filter.fill('1640');
+    await expect(panel.getByText('2.048 MS/s · complex float32', {exact: true})).toBeVisible();
+    await expect(panel.getByRole('status')).toHaveText('Streaming IQ');
+    expect(await streamRate()).toBe('2048000');
+
+    await panel.getByRole('button', {name: 'Use spectrum view'}).click();
+    await expect(filter).toHaveValue('2000');
+    await expect(filter).toHaveAttribute('max', '2000');
+    await expect(panel.getByText('2.4 MS/s · complex float32', {exact: true})).toBeVisible();
+    await expect(panel.getByRole('status')).toHaveText('Streaming IQ');
+    expect(await streamRate()).toBe('2400000');
 
     await filter.fill('40');
     await expect(panel.getByText('48 kS/s · complex float32', {exact: true})).toBeVisible();

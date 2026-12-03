@@ -26,7 +26,20 @@ class Resampler:
         end = (len(buffer) * self.up + self.down - 1) // self.down
         keep = self.keep + len(buffer) % self.down
         self.history = buffer[-keep:].copy() if keep else buffer[:0].copy()
-        return signal.upfirdn(self.taps, buffer, self.up, self.down)[first:end]
+        return self._filter(buffer)[first:end]
+
+    def _filter(self, buffer):
+        return signal.upfirdn(self.taps, buffer, self.up, self.down)
+
+
+class FftDecimator(Resampler):
+    """Overlap-add filtering for large IQ blocks, with the same streaming phase."""
+
+    def __init__(self, taps, down):
+        super().__init__(taps, 1, down, np.complex64)
+
+    def _filter(self, buffer):
+        return signal.oaconvolve(buffer, self.taps)[::self.down]
 
 
 def lowpass(rate, cutoff, transition):

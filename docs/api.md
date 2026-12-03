@@ -175,14 +175,16 @@ outside the running capture.
 | GET | `/api/listen/orbit-ln.lua` | Download the Lua definitions for the Orbit radio and PHY interfaces. |
 
 `frequency_hz` is an integer in 70 MHz–6 GHz. It marks the carrier edge for
-`usb` and `lsb` and the filter centre for `nfm`, `wfm`, `wfm_stereo`, `am`, `acars`, `pager`, `telemetry`, `vhf_qpsk`, `iq`, `dab` and `iq_dab`.
+`usb` and `lsb` and the filter centre for `nfm`, `wfm`, `wfm_stereo`, `am`, `acars`, `pager`, `telemetry`, `vhf_qpsk`, `iq` and `dab`.
 `filter_hz` is an optional integer. Defaults are 2,700 Hz for USB and LSB,
 12,500 Hz for NFM and Orbit LN, 200,000 Hz for WFM mono, 220,000 Hz for WFM Stereo, 10,000 Hz for AM and ACARS, 20,000 Hz for Pager and Telemetry, and 25,000 Hz for IQ.
-`iq` accepts filters from 1,000 to 400,000 Hz. It streams at 48,000 samples/s
-through 40,000 Hz and at 480,000 samples/s above that. Legacy `iq_wide` requests
-and bookmarks resolve to `iq` with the same 280,000–400,000 Hz filter range
-and 320,000 Hz default.
-`dab` and `iq_dab` use a fixed 1,640,000 Hz filter tuned to the exact DAB
+`iq` accepts filters from 1,000 to 56,000,000 Hz that fit the current continuous
+capture. It streams at 48,000 samples/s through 40,000 Hz, 480,000 samples/s
+through 400,000 Hz, and 2,048,000 samples/s through 1,640,000 Hz. Wider filters
+use the capture rate or an integer decimation of it, with enough room for
+the filter transition when decimating. Legacy `iq_wide` and `iq_dab` requests
+and bookmarks resolve to `iq` and keep their previous filter presets.
+`dab` uses a fixed 1,640,000 Hz filter tuned to the exact DAB
 block centre. `dab` produces 48 kHz stereo PCM, duplicating mono, with
 `X-Audio-Buffer-Ms: 240` to accommodate OFDM/audio superframe bursts. Its `dab`
 state reports ensemble lock and ID, station IDs and labels, codec availability,
@@ -193,8 +195,7 @@ decoded since selection). It is `null` before a component is available and
 clears on station changes. `station_logo` similarly contains its content
 `id`, `width`, and `height` once a matched SPI logo is assembled, or `null`.
 Image bytes are served separately so sweep polling never carries an image.
-Station changes leave the RF tune and channel revision intact. `iq_dab`
-streams IQ at 2,048,000 samples/s.
+Station changes leave the RF tune and channel revision intact.
 
 `squelch_dbfs` is an integer from −140 to 0 or `null` for off. FM audio accepts
 `deemphasis_us` of 50 (default) or 75. An acknowledged `revision` is applied

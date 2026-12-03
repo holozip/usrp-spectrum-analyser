@@ -1,11 +1,13 @@
 """Channel filter presets and output rates shared by the receiver."""
 
+from ..sweep_plan import FIXED_TUNING_RATE
+
 AUDIO_RATE = 48_000
 WIDE_IQ_RATE = 480_000
 NARROW_IQ_MAX_FILTER = 40_000
+WIDE_IQ_MAX_FILTER = 400_000
 DAB_IQ_RATE = 2_048_000
 DAB_FILTER = 1_640_000
-DAB_MODES = ("dab", "iq_dab")
 AIRBAND_RANGE = (117_975_000, 137_000_000)
 AIRBAND_SPACING = 25_000 / 3
 BROADCAST_FM_MODES = ("wfm", "wfm_stereo")
@@ -17,20 +19,34 @@ CHANNEL_MODES = {
     "pager": {"default": 20_000, "min": 10_000, "max": 25_000},
     "telemetry": {"default": 20_000, "min": 10_000, "max": 25_000},
     "vhf_qpsk": {"default": 12_500, "min": 12_500, "max": 25_000},
-    "iq": {"default": 25_000, "min": 1_000, "max": 400_000},
-    "iq_dab": {"default": DAB_FILTER, "min": DAB_FILTER, "max": DAB_FILTER},
+    "iq": {"default": 25_000, "min": 1_000, "max": int(FIXED_TUNING_RATE)},
     "dab": {"default": DAB_FILTER, "min": DAB_FILTER, "max": DAB_FILTER},
     "nfm": {"default": 12_500, "min": 8_000, "max": 30_000},
     "wfm": {"default": 200_000, "min": 140_000, "max": 240_000},
     "wfm_stereo": {"default": 220_000, "min": 160_000, "max": 300_000},
 }
 
-LEGACY_WIDE_IQ_PRESET = {"default": 320_000, "min": 280_000, "max": CHANNEL_MODES["iq"]["max"]}
+LEGACY_IQ_PRESETS = {
+    "iq_wide": {"default": 320_000, "min": 280_000, "max": WIDE_IQ_MAX_FILTER},
+    "iq_dab": CHANNEL_MODES["dab"],
+}
 
 
 def channel_filter_preset(mode):
-    return LEGACY_WIDE_IQ_PRESET if mode == "iq_wide" else CHANNEL_MODES.get(mode)
+    return LEGACY_IQ_PRESETS.get(mode) or CHANNEL_MODES.get(mode)
 
 
-def iq_output_rate(bandwidth):
-    return AUDIO_RATE if bandwidth <= NARROW_IQ_MAX_FILTER else WIDE_IQ_RATE
+def iq_decimation(bandwidth, capture_rate):
+    # Leave room above the passband for the anti-alias filter. When even the
+    # first decimation would intrude on the passband, keep the native rate.
+    return max(1, int(capture_rate / (1.25 * bandwidth)))
+
+
+def iq_output_rate(bandwidth, capture_rate=None):
+    if bandwidth <= NARROW_IQ_MAX_FILTER:
+        return AUDIO_RATE
+    if bandwidth <= WIDE_IQ_MAX_FILTER:
+        return WIDE_IQ_RATE
+    if bandwidth <= DAB_FILTER:
+        return DAB_IQ_RATE
+    return capture_rate / iq_decimation(bandwidth, capture_rate) if capture_rate else None

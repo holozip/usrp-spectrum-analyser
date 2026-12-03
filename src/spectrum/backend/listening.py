@@ -15,7 +15,7 @@ from .demodulation import (
 )
 from .demodulators.acars import AcarsDecoder
 from .demodulators.dab import DabReceiver, available as dab_available
-from .demodulators.modes import DAB_IQ_RATE, DAB_MODES, channel_filter_preset, iq_output_rate
+from .demodulators.modes import DAB_FILTER, DAB_IQ_RATE, LEGACY_IQ_PRESETS, channel_filter_preset, iq_output_rate
 from .demodulators.orbit.mac import orbit_mac_role, orbit_peer
 from .demodulators.orbit.receiver import OrbitReceiver
 from .demodulators.pager import PAGING_SETUP, PagingDecoder
@@ -42,19 +42,19 @@ class Tune:
 
     @property
     def audio_channels(self):
-        if self.iq_rate_hz or self.mode in ("acars", "pager", "telemetry", "vhf_qpsk", AIRBAND_MODE):
+        if self.mode in ("iq", "acars", "pager", "telemetry", "vhf_qpsk", AIRBAND_MODE):
             return 0
         return 2 if self.mode in ("wfm_stereo", "dab") else 1
 
-    @property
-    def iq_rate_hz(self):
+    def iq_rate_hz(self, capture=None):
         if self.mode == "iq":
-            return iq_output_rate(self.filter_hz)
-        return DAB_IQ_RATE if self.mode == "iq_dab" else None
+            rate = capture.rate_hz if capture and capture.contains(self) else None
+            return iq_output_rate(self.filter_hz, rate)
+        return None
 
     @property
     def sample_size(self):
-        return 8 if self.iq_rate_hz else 2 * self.audio_channels
+        return 8 if self.mode == "iq" else 2 * self.audio_channels
 
     @property
     def edges(self):
@@ -123,7 +123,7 @@ def bookmark_tune(bookmark):
     width = round(bookmark["bandwidth_hz"] or 0)
     if not preset["min"] <= width <= preset["max"]:
         width = preset["default"]
-    return Tune(frequency, "iq" if mode == "iq_wide" else mode, width, None, 50)
+    return Tune(frequency, "iq" if mode in LEGACY_IQ_PRESETS else mode, width, None, 50)
 
 
 def validate_tune(value, low, high):
@@ -156,7 +156,7 @@ def validate_tune(value, low, high):
     deemphasis = value.get("deemphasis_us", 50)
     if type(deemphasis) is not int or deemphasis not in (50, 75):
         raise ValueError("FM de-emphasis must be 50 or 75 µs")
-    request = Tune(frequency, "iq" if mode == "iq_wide" else mode, width, squelch, deemphasis)
+    request = Tune(frequency, "iq" if mode in LEGACY_IQ_PRESETS else mode, width, squelch, deemphasis)
     if request.edges[0] < low or request.edges[1] > high:
         raise ValueError("The entire channel must fit within 70 MHz–6 GHz")
     return request
@@ -208,7 +208,7 @@ class Listening:
                 "revision": self.revision, "applied_revision": applied,
                 "power_dbfs": self.power, "snr_db": self.snr, "squelched": self.squelched,
                 "audio_rate_hz": AUDIO_RATE,
-                "iq_rate_hz": self.request.iq_rate_hz if self.request else None,
+                "iq_rate_hz": self.request.iq_rate_hz(self.capture) if self.request else None,
                 "audio_channels": self.request.audio_channels if self.request else 0,
                 "audio_epoch": self.epoch, "broadcast": self.broadcast, "dab": self.dab,
                 "error": band["error"] if band else self.error}
@@ -462,7 +462,7 @@ class Listening:
             return
         changed_format = (request is not None and self.request is not None
                           and (request.sample_size != self.request.sample_size
-                               or request.iq_rate_hz != self.request.iq_rate_hz))
+                               or request.iq_rate_hz(self.capture) != self.request.iq_rate_hz(self.capture)))
         broadcast = request is not None and request.mode in BROADCAST_FM_MODES
         same_station = (broadcast and self.request is not None and self.request.mode in BROADCAST_FM_MODES
                         and request.frequency_hz == self.request.frequency_hz)
@@ -495,9 +495,13 @@ class Listening:
     def set_capture(self, capture):
         with self.condition:
             for channel in self.sessions():
+                request = channel.request
+                changed_format = request and request.iq_rate_hz(channel.capture) != request.iq_rate_hz(capture)
                 channel.capture = capture
-                if channel.request is not None:
+                if request is not None:
                     channel.interrupt()
+                    if changed_format:
+                        channel.stopped_epoch = channel.epoch
 
     def interrupt(self, keep_rds=True):
         with self.condition:
@@ -815,8 +819,10 @@ class ChannelWorker:
                             vhf_qpsk = None
                             rate, offset = capture.rate_hz, request.frequency_hz - capture.center_hz
                             translate = None
-                            if (self.listening.parent is not None or request.mode in DAB_MODES) and rate >= 8_000_000:
-                                minimum_rate = 4_000_000 if request.mode in DAB_MODES else 2_000_000
+                            dab_rate = request.mode == "dab" or request.iq_rate_hz() == DAB_IQ_RATE
+                            broadband_iq = request.mode == "iq" and request.filter_hz > DAB_FILTER
+                            if (dab_rate or (self.listening.parent is not None and not broadband_iq)) and rate >= 8_000_000:
+                                minimum_rate = 4_000_000 if dab_rate else 2_000_000
                                 translate = FrequencyTranslatedDecimator(rate, offset, minimum_rate)
                                 rate, offset = translate.rate, 0
                             dsp = ChannelDemodulator(rate, offset,
@@ -851,7 +857,7 @@ class ChannelWorker:
                     elif telemetry is not None:
                         self.listening.publish(revision, epoch, b"", power, False, snr=dsp.snr_db,
                                                telemetry=telemetry.process(output))
-                    elif request.iq_rate_hz:
+                    elif request.mode == "iq":
                         self.listening.publish(revision, epoch, output.astype("<c8", copy=False).tobytes(),
                                                power, False, snr=dsp.snr_db)
                     else:

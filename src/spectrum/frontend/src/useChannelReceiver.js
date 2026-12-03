@@ -1,7 +1,7 @@
 import {useEffect, useEffectEvent, useRef, useState} from 'react';
 import {createChannelAudio} from './channelAudio.js';
 import {
-  channelTabId, channelTitle, defaultChannelSetting, fitsCapture, frequencyLimits, isAudioMode, isLegacyOrbitMode,
+  channelTabId, channelTitle, defaultChannelSetting, fitsCapture, frequencyLimits, iqViewSetting, isAudioMode, isLegacyOrbitMode,
   MODES, NEW_CHANNEL_TAB, PRIMARY_CHANNEL_TAB, settingsFromDraft, snapFrequency, validSettings,
 } from './channelSettings.js';
 import {writeChannelSetting, writeExtraChannel, writeOrbitPeer} from './receiverApi.js';
@@ -338,6 +338,7 @@ export function useChannelReceiver(receiverState, confirmSetting, surveyView, re
   const channels = [...markers.map(marker => marker.settings), ...additional]
     .filter(settings => settings.mode !== AIRBAND_MODE);
   return {selection, active, hasActive: active || extras.length > 0, state, capture, pending, error, configure,
+    iqView: iqViewSetting(surveyView ?? capture?.focus, capture),
     configureExtra, configureOrbitPeer, tuneAt, tuneMarker, volume, audio, draft, edit, channels, tabs, markers, selectedTab, selectTab,
     newDraft, addChannel, editNew, finishAdding, closeChannelTab,
     setOrbitChannels: (primary, channels) => configure(primary, false, {additionalChannels: channels, expectedRevision: revision}),

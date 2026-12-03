@@ -70,7 +70,7 @@ Install SciPy alongside NumPy on the receiver. Rebuild the dashboard with `npm r
 
 - Use **Add channel** to pick a frequency, demodulator, and filter, then select **Start channel**. Each running channel has its own tab and a matching frequency marker on the spectrum and waterfall. Drag a marker or use Left and Right on the focused marker to retune that channel. The Air Band Monitor marker selects its tab and marks its fixed centre frequency. Audio and IQ channels have their own playback or stream controls, and decoded messages appear together in **Output**.
 - Choose USB, LSB, NFM, WFM, WFM Stereo, or AM and select **Listen**. Choose **IQ** for a channel-filtered complex sample stream and copy its URL from the panel. Settings apply as you change them while the channel is active.
-- **IQ** accepts filters from 1 to 400 kHz. It streams at 48 kS/s through 40 kHz and at 480 kS/s above 40 kHz. For simultaneous Orbit analysis, set the filter to **320 kHz** and tune to **154.7823 MHz** to capture all three carriers on one sample clock.
+- **IQ** accepts filters from 1 kHz up to the available continuous capture, with a 56 MHz receiver limit. Select **Use spectrum view** to centre the IQ channel and fill as much of the visible band as the current capture covers. The stream rate follows the filter bandwidth. For simultaneous Orbit analysis, set the filter to **320 kHz** and tune to **154.7823 MHz** to capture all three carriers on one sample clock.
 - Choose **ACARS** and select **Start ACARS decoding** for the 2,400 bit/s VHF aircraft data link. The receiver keeps the latest 100 checksum-verified radio blocks in memory until it restarts. The dashboard joins matching downlink blocks and passes complete payloads to the pinned [Airframes decoder](https://github.com/holozip/acars-decoder-typescript/tree/master). Select **Open ACARS output** to browse messages.
 - Choose **Pager · POCSAG / FLEX**, enter the paging carrier frequency, and select **Start pager decoding**. One tuned channel detects POCSAG at 512, 1200, and 2400 baud and FLEX. Select **Open pager output** to browse the latest 100 pages held in memory. Run `make paging-setup` with a C compiler and CMake to build [multimon-ng 1.6.1](https://github.com/EliasOenal/multimon-ng/releases/tag/1.6.1) locally, then restart the receiver. The receiver can also use multimon-ng 1.6.1 or later from `PATH`.
 - Choose **Telemetry · VHF pulse packets**, enter **153.100 MHz**, leave the filter at **20 kHz**, and select **Start telemetry decoding**. Select **Open telemetry output** to see the transmitter ID, likely pulse count, and raw bytes of each CRC-verified packet.
@@ -105,8 +105,8 @@ restart the receiver after upgrading.
 station's plain Dynamic Label text otherwise. The DAB card shows the
 selected station's broadcast SPI logo once it arrives; this can take several
 minutes as the ensemble rotates its data. No artwork is downloaded from the
-internet. Timed slideshows and other transmission modes are not supported. **DAB IQ**
-is still available as a separate raw baseband mode. See the
+internet. Timed slideshows and other transmission modes are not supported. For raw
+DAB baseband, choose **IQ** with a **1,640 kHz** filter to stream at **2.048 MS/s**. See the
 [DAB implementation and verification notes](docs/dab.md).
 
 ## Browse receiver output

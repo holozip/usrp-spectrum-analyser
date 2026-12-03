@@ -212,7 +212,7 @@ class ChannelDspTests(unittest.TestCase):
             with self.subTest(rate=rate):
                 offset = 0 if rate == 2_000_000 else -6_272_000
                 translate = FrequencyTranslatedDecimator(rate, offset, 4_000_000) if offset else None
-                dsp = ChannelDemodulator(translate.rate if translate else rate, 0, "iq_dab", DAB_FILTER, 50)
+                dsp = ChannelDemodulator(translate.rate if translate else rate, 0, "iq", DAB_FILTER, 50)
                 time = np.arange(rate // 50) / rate
                 tones = (-768_000, 768_000, 944_000)
                 mixed = sum(level * np.exp(2j * np.pi * (offset + tone) * time)
@@ -226,6 +226,26 @@ class ChannelDspTests(unittest.TestCase):
                 time = np.arange(len(steady)) / DAB_IQ_RATE
                 amplitudes = [abs(np.mean(steady * np.exp(-2j * np.pi * tone * time))) for tone in tones]
                 np.testing.assert_allclose(amplitudes, (0.04, 0.04, 0), atol=0.001)
+
+    def test_broadband_iq_preserves_the_passband_and_rejects_decimation_aliases(self):
+        rate, output_rate, offset = 14_000_000, 7_000_000, 200_000
+        time = np.arange(rate // 200) / rate
+        tones = [-1_400_000, 1_400_000, 5_600_000]
+        mixed = sum(level * np.exp(2j * np.pi * (offset + tone) * time)
+                    for tone, level in zip(tones, (0.04, 0.04, 0.4)))
+        dsp = ChannelDemodulator(rate, offset, "iq", 4_000_000, 50)
+        output = np.concatenate([dsp.process(chunk)[0] for chunk in np.array_split(mixed.astype(np.complex64), 7)])
+        self.assertEqual(output.dtype, np.dtype("complex64"))
+        self.assertEqual(len(output), output_rate // 200)
+        steady = output[600:]
+        time = np.arange(len(steady)) / output_rate
+        amplitudes = [abs(np.mean(steady * np.exp(-2j * np.pi * tone * time))) for tone in tones[:2]]
+        np.testing.assert_allclose(amplitudes, (0.04, 0.04), atol=0.001)
+
+    def test_full_capture_iq_preserves_every_complex_sample(self):
+        samples = np.array([1 + 2j, -3 + 4j, 5 - 6j], dtype=np.complex64)
+        output, _ = ChannelDemodulator(56_000_000, 0, "iq", 56_000_000, 50).process(samples)
+        np.testing.assert_array_equal(output, samples)
 
 
 class RdsProtocolTests(unittest.TestCase):
@@ -453,7 +473,7 @@ class ListenStateTests(unittest.TestCase):
                                  "modulation": "FM?", "bandwidth_hz": 3_000})
         self.assertEqual((unknown.mode, unknown.filter_hz), ("wfm", 200_000))
         wide_iq = bookmark_tune({**bookmark, "modulation": "iq_wide", "bandwidth_hz": 350_000})
-        self.assertEqual((wide_iq.mode, wide_iq.filter_hz, wide_iq.iq_rate_hz), ("iq", 350_000, 480_000))
+        self.assertEqual((wide_iq.mode, wide_iq.filter_hz, wide_iq.iq_rate_hz()), ("iq", 350_000, 480_000))
 
         listening = Listening()
         bounds = 70_000_000, 6_000_000_000
@@ -508,7 +528,9 @@ class ListenStateTests(unittest.TestCase):
         narrow = validate_tune({**settings, "filter_hz": 40_000}, *bounds)
         wide = validate_tune({**settings, "filter_hz": 40_001}, *bounds)
         legacy = validate_tune({**settings, "mode": "iq_wide"}, *bounds)
-        self.assertEqual((legacy.mode, legacy.filter_hz, legacy.iq_rate_hz), ("iq", 320_000, 480_000))
+        self.assertEqual((legacy.mode, legacy.filter_hz, legacy.iq_rate_hz()), ("iq", 320_000, 480_000))
+        legacy_dab = validate_tune({**settings, "mode": "iq_dab"}, *bounds)
+        self.assertEqual((legacy_dab.mode, legacy_dab.filter_hz, legacy_dab.iq_rate_hz()), ("iq", DAB_FILTER, DAB_IQ_RATE))
 
         before = listening.configure(narrow, focus)
         after = listening.configure(wide, focus)
@@ -517,6 +539,21 @@ class ListenStateTests(unittest.TestCase):
         self.assertEqual(after["settings"]["mode"], "iq")
         self.assertEqual(after["capture"], before["capture"])
         self.assertEqual(listening.stopped_epoch, after["audio_epoch"])
+        listening.stream(lambda _packet: self.fail("The old IQ stream must end"), before["audio_epoch"], 8)
+
+    def test_broadband_iq_ends_an_open_stream_if_capture_changes_the_rate(self):
+        listening = Listening()
+        focus = (152_500_000, 156_500_000)
+        first = IQCapture(154_500_000, 4_000_000, focus, focus)
+        second = IQCapture(154_500_000, 14_000_000, (147_500_000, 161_500_000), focus)
+        tune = validate_tune({"mode": "iq", "frequency_hz": 154_500_000, "filter_hz": 2_000_000},
+                             70_000_000, 6_000_000_000)
+        listening.set_capture(first)
+        listening.configure(tune, focus)
+        before = listening.snapshot()
+        listening.set_capture(second)
+        self.assertEqual(before["iq_rate_hz"], 4_000_000)
+        self.assertEqual(listening.snapshot()["iq_rate_hz"], 2_800_000)
         listening.stream(lambda _packet: self.fail("The old IQ stream must end"), before["audio_epoch"], 8)
 
     def test_rejects_filters_and_modes_outside_supported_ranges(self):

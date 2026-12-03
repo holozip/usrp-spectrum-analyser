@@ -5,9 +5,9 @@ import numpy as np
 
 from .am import AmDemodulator
 from .broadcast_fm import BroadcastFmDemodulator
-from .dsp import Resampler, lowpass, lowpass_resampler, signal
+from .dsp import FftDecimator, Resampler, lowpass, lowpass_resampler, signal
 from .iq import IqDemodulator
-from .modes import BROADCAST_FM_MODES, DAB_IQ_RATE, DAB_MODES, WIDE_IQ_RATE, iq_output_rate
+from .modes import BROADCAST_FM_MODES, DAB_FILTER, DAB_IQ_RATE, WIDE_IQ_RATE, iq_decimation, iq_output_rate
 from .nfm import NarrowFmDemodulator
 from .pager import PagerDemodulator
 from .ssb import SidebandDemodulator
@@ -38,7 +38,9 @@ class ChannelDemodulator:
         # Packet decoders consume the same AM audio or narrow IQ as these modes.
         mode = {"acars": "am", "telemetry": "iq", "vhf_qpsk": "iq"}.get(mode, mode)
         self.mode = mode
-        dab = mode in DAB_MODES
+        iq_rate = iq_output_rate(bandwidth) if mode == "iq" else None
+        dab = mode == "dab" or iq_rate == DAB_IQ_RATE
+        broadband_iq = mode == "iq" and bandwidth > DAB_FILTER
         sideband_offset = {"usb": bandwidth / 2, "lsb": -bandwidth / 2}.get(mode, 0)
         self.rotation = -2 * np.pi * (offset + sideband_offset) / rate
         self.phase = 0.0
@@ -47,24 +49,28 @@ class ChannelDemodulator:
         intermediate = rate
         # At high rates the first stages only need to reject aliases near the
         # final channel. Their wide transition bands keep the full-rate FIR short.
-        while intermediate >= 8_000_000:
+        while not broadband_iq and intermediate >= 8_000_000:
             output_rate = intermediate / 4
             taps = lowpass(intermediate, 0.5 * output_rate, 0.8 * output_rate)
             self.coarse.append(Resampler(taps, 1, 4, np.complex64))
             intermediate = output_rate
-        coarse = 1 if dab else int(intermediate / 800_000)
+        coarse = 1 if dab or broadband_iq else int(intermediate / 800_000)
         if coarse > 1:
             output_rate = intermediate / coarse
             taps = lowpass(intermediate, 0.40 * output_rate, 0.18 * output_rate)
             self.coarse.append(Resampler(taps, 1, coarse, np.complex64))
             intermediate = output_rate
         wide = mode in BROADCAST_FM_MODES
-        wide_iq = mode == "iq" and iq_output_rate(bandwidth) == WIDE_IQ_RATE
+        wide_iq = iq_rate == WIDE_IQ_RATE
         target = WIDE_IQ_RATE if wide_iq else 360_000 if wide else 64_000
         channel_down = max(1, int(intermediate / target))
         channel_rate = intermediate / channel_down
         self.sideband_filter = None
-        if dab:
+        if broadband_iq:
+            down = iq_decimation(bandwidth, rate)
+            self.channel = None if rate - bandwidth <= 1 else FftDecimator(
+                lowpass(rate, bandwidth / 2, bandwidth / 5), down)
+        elif dab:
             self.channel = lowpass_resampler(intermediate, DAB_IQ_RATE, bandwidth / 2, 100_000, np.complex64)
         elif sideband_offset:
             # Select the sideband at the lower rate, where a sharp cutoff costs less.
@@ -73,26 +79,27 @@ class ChannelDemodulator:
         else:
             transition = 36_000 if wide_iq else 24_000 if wide else 6_000
             taps = lowpass(intermediate, bandwidth / 2, transition)
-        if not dab:
+        if not dab and not broadband_iq:
             self.channel = Resampler(taps, 1, channel_down, np.complex64)
         noise_filter = self.sideband_filter or self.channel
         noise_filter_rate = channel_rate if sideband_offset else intermediate
-        self.noise_bandwidth = float(noise_filter_rate * np.sum(noise_filter.taps ** 2) / noise_filter.up)
+        self.noise_bandwidth = (float(noise_filter_rate * np.sum(noise_filter.taps ** 2) / noise_filter.up)
+                                if noise_filter is not None else rate)
         self.noise_rate = intermediate
         guard = bandwidth / 2 + max(3_000, bandwidth / 5)
         edge = min(guard + max(2_500, bandwidth / 2), 0.3 * intermediate)
         mixed_center = offset + sideband_offset
-        self.noise_bands = ((max(-edge, -rate / 2 - mixed_center), -guard),
-                            (guard, min(edge, rate / 2 - mixed_center)))
+        self.noise_bands = tuple((low, high) for low, high in (
+            (max(-edge, -rate / 2 - mixed_center), -guard), (guard, min(edge, rate / 2 - mixed_center))) if low < high)
         self.noise_power = None
         self.snr_db = None
         self.noise_samples = 0
-        self.demodulator = None if dab else _baseband_demodulator(mode, channel_rate, bandwidth, deemphasis,
-                                                 sideband_offset, rds_station)
+        self.demodulator = None if dab or broadband_iq else _baseband_demodulator(
+            mode, channel_rate, bandwidth, deemphasis, sideband_offset, rds_station)
 
     def measure_snr(self, mixed, total_power):
         self.noise_samples -= len(mixed)
-        if self.noise_samples > 0 or len(mixed) < 1024:
+        if not self.noise_bands or self.noise_samples > 0 or len(mixed) < 1024:
             return
         self.noise_samples = round(self.noise_rate / 10)
         frequency, density = signal.periodogram(mixed[-32768:], fs=self.noise_rate, window="hann",
@@ -115,15 +122,17 @@ class ChannelDemodulator:
             self.snr_db = 10 * math.log10((total_power - self.noise_power) / self.noise_power)
 
     def process(self, iq):
-        count = len(iq)
-        if self.oscillator is None or len(self.oscillator) != count:
-            self.oscillator = np.exp(1j * self.rotation * np.arange(count)).astype(np.complex64)
-        mixed = iq * self.oscillator
-        mixed *= np.complex64(np.exp(1j * self.phase))
-        self.phase = (self.phase + self.rotation * count) % (2 * np.pi)
+        mixed = iq
+        if self.rotation:
+            count = len(iq)
+            if self.oscillator is None or len(self.oscillator) != count:
+                self.oscillator = np.exp(1j * self.rotation * np.arange(count)).astype(np.complex64)
+            mixed = iq * self.oscillator
+            mixed *= np.complex64(np.exp(1j * self.phase))
+            self.phase = (self.phase + self.rotation * count) % (2 * np.pi)
         for stage in self.coarse:
             mixed = stage.process(mixed)
-        channel = self.channel.process(mixed)
+        channel = self.channel.process(mixed) if self.channel is not None else mixed
         if self.sideband_filter is not None:
             channel = self.sideband_filter.process(channel)
         if not len(channel):

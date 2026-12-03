@@ -164,15 +164,18 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
             listening = listening.channel(channel_id)
             if listening is None:
                 return self.reply_json(404, {"error": "Channel no longer exists."})
-        request, _, _, epoch = listening.read_settings()
-        if request is None or not (request.iq_rate_hz if iq else request.audio_channels):
+        request, capture, _, epoch = listening.read_settings()
+        if request is None or (request.mode != "iq" if iq else not request.audio_channels):
             return self.reply_json(409, {"error": "Start a channel in IQ mode" if iq else "Start a channel in an audio mode"})
+        rate = request.iq_rate_hz(capture) if iq else None
+        if iq and rate is None:
+            return self.reply_json(409, {"error": "Waiting for the selected channel in the IQ capture"})
         self.send_response(200)
         self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
         if iq:
-            self.send_header("X-IQ-Rate-Hz", str(request.iq_rate_hz))
+            self.send_header("X-IQ-Rate-Hz", str(int(rate) if rate == int(rate) else rate))
         else:
             self.send_header("X-Audio-Channels", str(request.audio_channels))
             if request.mode == "dab":
