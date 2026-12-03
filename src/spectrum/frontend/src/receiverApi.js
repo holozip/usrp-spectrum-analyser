@@ -76,10 +76,11 @@ export function controlOrbitCapture(action, {revision, orbitGeneration} = {}) {
 }
 
 /** A null result means the four-frame server cache already evicted this sweep. */
-export async function fetchDetail(frame, signal) {
+export async function fetchDetail(frame, signal, previousNumber) {
   const options = new URLSearchParams();
   if (frame.peaks) options.set('peaks', '1');
   if (frame.image_set) options.set('image', '1');
+  if (frame.waterfall_peaks) options.set('waterfall_after', String(previousNumber ?? frame.number - 1));
   const query = options.size ? '?' + options : '';
   const response = await fetch('/api/detail/' + frame.number + query, {signal});
   if (response.status === 404) return null;

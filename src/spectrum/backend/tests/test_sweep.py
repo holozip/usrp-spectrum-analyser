@@ -4,6 +4,7 @@ from unittest.mock import Mock, call, patch
 
 import numpy as np
 
+from src.spectrum.backend.dashboard_http import DashboardHandler
 from src.spectrum.backend.fpga_sweep import BandSweep
 from src.spectrum.backend.sweep import Sweep
 from src.spectrum.backend.sweep_plan import FFT_SIZE, HIGH, LOW, continuous_plan, fixed_tuning_spans
@@ -53,6 +54,52 @@ class FpgaSweepTests(unittest.TestCase):
 
 
 class ContinuousSweepTests(unittest.TestCase):
+    @patch("src.spectrum.backend.sweep.threading.Thread")
+    @patch("src.spectrum.backend.sweep.ChannelTap")
+    def test_waterfall_keeps_a_short_burst_through_a_skipped_update(self, _tap, _thread):
+        sweep = Sweep(SimpleNamespace(demo=False, gain=35, antenna="A:RX2", averages=8, fpga_band_sweep=None))
+        radio = Mock(rate=56e6, base_clock=56e6, master_clock=56e6, stream_bandwidth=56e6, overload=None)
+        focus = (LOW, LOW + 36e6)
+        plan = continuous_plan(focus, 56e6, 56e6, 56e6)
+        radio.tune.return_value = plan.center
+        quiet = np.full(plan.fft_size, 1e-9)
+        burst = quiet.copy()
+        peak_bin = plan.fft_size // 2 + 10
+        burst[peak_bin] = 1e-3
+
+        def capture(measurements, times):
+            radio.spectrum.side_effect = measurements
+            sweep.focus = focus
+
+            def receive(*_args, **_kwargs):
+                if radio.receive.call_count == len(times):
+                    sweep.focus = None
+                return True
+
+            radio.receive.reset_mock(side_effect=True)
+            radio.receive.side_effect = receive
+            with patch("src.spectrum.backend.sweep.time.perf_counter", side_effect=times):
+                sweep.continuous(radio, focus, plan, 35, 8, "A:RX2")
+
+        def request_detail(frame, query):
+            handler = Mock(path=f"/api/detail/{frame}?{query}", receiver_state=sweep)
+            DashboardHandler.serve_detail(handler)
+            handler.reply.assert_called_once()
+            return np.frombuffer(handler.reply.call_args.args[1], dtype="<f4").reshape(-1, plan.fft_size)
+
+        capture([quiet, burst, quiet, quiet], [1.00, 1.01, 1.05, 1.10])
+        _, held, row = request_detail(2, "peaks=1&waterfall_after=1")
+        np.testing.assert_allclose([held[peak_bin], row[peak_bin]], [-30, -30], atol=1e-4)
+        latest, held, row = request_detail(3, "peaks=1&waterfall_after=1")
+        np.testing.assert_allclose([latest[peak_bin], held[peak_bin], row[peak_bin]], [-90, -30, -30], atol=1e-4)
+        _, _, row = request_detail(3, "peaks=1&waterfall_after=2")
+        self.assertAlmostEqual(row[peak_bin], -90)
+        self.assertEqual(len(request_detail(3, "peaks=1")), 2)
+
+        capture([quiet], [2.00])
+        _, _, row = request_detail(4, "peaks=1&waterfall_after=1")
+        self.assertAlmostEqual(row[peak_bin], -90)
+
     def test_zoom_selects_the_sample_rate_and_fft_size_at_each_boundary(self):
         expected = (1e6, 1.1e6, 1.3e6, 1.6e6, 2e6, 2.6e6, 4e6, 8e6, 22e6, 28e6, 32e6, 36e6, 56e6)
         spans = fixed_tuning_spans(56e6, 56e6, 56e6)

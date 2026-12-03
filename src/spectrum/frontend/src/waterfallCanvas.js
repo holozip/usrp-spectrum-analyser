@@ -97,7 +97,7 @@ export function createWaterfallCanvas(canvas, container, onSignalAvailability) {
 
   function addCapture(frame, data, captureFocus, frozen) {
     if (!frame?.number) return false;
-    const {low, high, dataLow, dataHigh, leg, values} = data;
+    const {low, high, dataLow, dataHigh, leg, waterfallValues: values} = data;
     const key = [low, high, dataLow, dataHigh, frame.antenna, frame.gain, frame.fft_averages, leg].join('/');
     const {height} = canvas;
     if (key !== captureKey || frame.number < lastFrame) {

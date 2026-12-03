@@ -62,7 +62,7 @@ export function useSweep(localView) {
         let frame = metadata;
         if (metadata.number && !keepImageSet(metadata, completeSet)) {
           if (metadata.number !== detailNumber) {
-            const loaded = await fetchDetail(metadata, signal);
+            const loaded = await fetchDetail(metadata, signal, detailNumber);
             if (!loaded) return;
             detailNumber = metadata.number;
             details = loaded;

@@ -9,6 +9,8 @@ from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
+import numpy as np
+
 from .band_monitor import AIRBAND_MODE, AIRBAND_PRESET, AIRBAND_RANGE
 from .bookmarks import BookmarkAPI, BookmarkConflict
 from .listening import (
@@ -24,6 +26,7 @@ ORBIT_DISSECTOR = Path(__file__).resolve().parents[3] / "scripts/orbit-ln.lua"
 CHANNEL_PATH = re.compile(r"/api/listen/channels/([1-9][0-9]{0,11})(?:/(audio|iq))?")
 DAB_STATION_PATH = re.compile(r"/api/listen(?:/channels/([1-9][0-9]{0,11}))?/dab-station")
 DAB_LOGO_PATH = re.compile(r"/api/listen(?:/channels/([1-9][0-9]{0,11}))?/dab-logo/([0-9a-f]{64})")
+WATERFALL_AFTER = re.compile(r"waterfall_after=([0-9]{1,16})")
 
 
 class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
@@ -138,7 +141,8 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
     def serve_sweep(self):
         sweep = self.receiver_state
         snapshot = sweep.snapshot
-        frame = {key: value for key, value in snapshot.items() if key not in ("detail", "peak_detail", "image_detail")}
+        frame = {key: value for key, value in snapshot.items()
+                 if key not in ("detail", "peak_detail", "image_detail", "waterfall_detail", "waterfall_start")}
         frame["gain_table"] = self.gain_table
         frame["requested_gain"] = None if snapshot["demo"] else sweep.requested_gain
         frame["requested_averages"] = None if snapshot["demo"] else sweep.requested_averages
@@ -152,6 +156,7 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
             frame["listen"] = sweep.listening.snapshot()
             frame["band_monitor"] = sweep.band_monitor.snapshot()
         frame["peaks"] = bool(snapshot["peak_detail"])
+        frame["waterfall_peaks"] = bool(snapshot["waterfall_detail"])
         frame["image_reject_available"] = sweep.image_reject_available
         frame["image_reject_requested"] = sweep.image_reject_requested
         frame["image_set"] = bool(snapshot["image_detail"])
@@ -296,21 +301,29 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
         sweep = self.receiver_state
         path, _, query = self.path.partition("?")
         frame = sweep.snapshot
-        if path == f"/api/detail/{frame['number']}" and frame["detail"]:
-            body, peaks, images = frame["detail"], frame["peak_detail"], frame["image_detail"]
-        else:
-            cached = next(((data, peaks, images) for number, data, peaks, images in sweep.recent_details.copy()
-                           if path == f"/api/detail/{number}"), None)
-            if cached is None:
+        recent = sweep.recent_details.copy()
+        if path != f"/api/detail/{frame['number']}" or not frame["detail"]:
+            frame = next((entry for entry in recent if path == f"/api/detail/{entry['number']}"), None)
+            if frame is None:
                 self.send_error(404)
                 return
-            body, peaks, images = cached
         options = query.split("&")
-        if "peaks=1" in options and peaks:
-            body += peaks
-        if "image=1" in options and images:
-            body += images
-        self.reply("application/octet-stream", body)
+        parts = [frame["detail"]]
+        if "peaks=1" in options:
+            parts.append(frame["peak_detail"])
+        if "image=1" in options:
+            parts.append(frame["image_detail"])
+        if frame["waterfall_detail"]:
+            after = next((int(match[1]) for option in options if (match := WATERFALL_AFTER.fullmatch(option))), None)
+            if after is not None:
+                # Fold in cached updates the browser skipped within this continuous capture.
+                start = max(after + 1, frame["waterfall_start"])
+                row = np.frombuffer(frame["waterfall_detail"], dtype="<f4")
+                for entry in recent:
+                    if start <= entry["number"] < frame["number"]:
+                        row = np.maximum(row, np.frombuffer(entry["waterfall_detail"], dtype="<f4"))
+                parts.append(row.astype("<f4", copy=False).tobytes())
+        self.reply("application/octet-stream", b"".join(parts))
 
     def serve_asset(self, name):
         if not name or name != Path(name).name or name in (".", ".."):

@@ -131,7 +131,9 @@ export function Waterfall({shown, data, view, frozen, gestures, channel, tuning,
   return (
     <div id="waterfall-panel">
       <div id="waterfall-label">
-        <span>Waterfall · newest at top</span>
+        <span title={shown?.waterfall_peaks ? 'Each row shows the strongest power measured between updates' : undefined}>
+          Waterfall · newest at top
+        </span>
         <ColorRange limits={limits} setLimits={setManualLimits} autoRange={autoRange}
           toggleAutoRange={() => setAutoRange(!autoRange)} canAutoRange={canAutoRange} />
       </div>

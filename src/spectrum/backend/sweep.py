@@ -75,6 +75,7 @@ class Sweep:
         self.recent_peaks = RecentPeaks()
         self.snapshot = dict(demo=args.demo, fpga=bool(args.fpga_band_sweep), trace=[], number=0, progress=0, error=None,
                              low=LOW, high=HIGH, seconds=None, detail=b"", peak_detail=b"", image_detail=b"",
+                             waterfall_detail=b"", waterfall_start=None,
                              rx_overload=None, fixed_tuning_spans_hz=())
         threading.Thread(target=self.run, daemon=True).start()
 
@@ -214,8 +215,7 @@ class Sweep:
                         slot = len(self.image_references)
                         leg = "ABC"[slot]
                     layout = plans[slot], offsets, usable
-                    if self.scan(receiver, focus, paired, layout, leg):
-                        self.cache_detail()
+                    self.scan(receiver, focus, paired, layout, leg)
                 else:
                     self.continuous(receiver, focus, plan, gain, averages, antenna, band_session)
             except Exception as error:
@@ -282,6 +282,8 @@ class Sweep:
         high = low + rate
         capture = IQCapture(center, rate, (max(LOW, center - rate / 2), min(HIGH, center + rate / 2)), focus)
         peaks = RecentPeaks()
+        waterfall = np.full(fft_size, -np.inf, dtype=np.float32)
+        waterfall_start = self.snapshot["number"] + 1
         deadline = time.monotonic()
         sample_index = windows = 0
         next_update = 0
@@ -304,12 +306,13 @@ class Sweep:
                 bins = (10 * np.log10(np.maximum(1e-16, power))).astype(np.float32)
                 now = time.monotonic()
                 held = peaks.update((low, high), bins, now)
+                np.fmax(waterfall, bins, out=waterfall)
                 windows += 1
                 if now >= next_update:
                     self.publish(bins, held, low, high, None, 4, seconds=CONTINUOUS_UPDATE_SECONDS,
                                  hops=1, continuous=True, windows=windows, focus=focus, fft_size=fft_size,
-                                 stream_rate=rate)
-                    self.cache_detail()
+                                 stream_rate=rate, waterfall=waterfall, waterfall_start=waterfall_start)
+                    waterfall.fill(-np.inf)
                     next_update = now + CONTINUOUS_UPDATE_SECONDS
 
     def continuous(self, receiver, focus, plan, gain, averages, antenna, band_session=None):
@@ -347,6 +350,8 @@ class Sweep:
                 raise RuntimeError("The requested continuous window has unmeasured bins")
             group = 2
         bins = np.empty(size, dtype=np.float32)
+        waterfall = np.full_like(bins, -np.inf)
+        waterfall_start = self.snapshot["number"] + 1
         next_update = 0
         windows = 0
         gaps = 0
@@ -378,35 +383,40 @@ class Sweep:
                         np.maximum.at(bins, indices, 10 * np.log10(np.maximum(1e-16, power[mask])))
                     now = time.perf_counter()
                     peaks = self.recent_peaks.update((low, high), bins, now)
+                    np.fmax(waterfall, bins, out=waterfall)
                     windows += 1
                     if now >= next_update:
                         self.publish(bins, peaks, low, high, first, group, seconds=CONTINUOUS_UPDATE_SECONDS,
                                      hops=1, continuous=True, windows=windows, gaps=gaps, focus=focus,
                                      fft_size=fft_size, full_window=plan.full_window, stream_rate=stream_rate,
+                                     waterfall=waterfall, waterfall_start=waterfall_start,
                                      rx_overload=radio.overload.flags if radio.overload is not None else None)
-                        self.cache_detail()
+                        waterfall.fill(-np.inf)
                         next_update = now + CONTINUOUS_UPDATE_SECONDS
             finally:
                 radio.stop_continuous()
 
     def publish(self, bins, peaks, low, high, first, group, seconds, hops,
                 continuous=False, windows=0, gaps=0, focus=None, fft_size=FFT_SIZE, full_window=False,
-                stream_rate=None, image_leg=None, image_detail=b"", rx_overload=None):
+                stream_rate=None, image_leg=None, image_detail=b"", rx_overload=None,
+                waterfall=None, waterfall_start=None):
         overview = bins.reshape(-1, group).max(axis=1)
         trace = [round(float(value), 1) if np.isfinite(value) else None for value in overview]
-        self.snapshot = dict(self.snapshot, trace=trace, number=self.snapshot["number"] + 1, progress=1, error=None,
-                             antenna=self.capture_antenna, gain=self.capture_gain, capture_focus=focus,
-                             rate_hz=stream_rate if stream_rate is not None else getattr(self, "capture_rate", None),
-                             bandwidth_hz=getattr(self, "capture_bandwidth", None),
-                             master_clock_hz=getattr(self, "master_clock", None),
-                             fft_averages=getattr(self, "capture_averages", None),
-                             low=low, high=high, detail_offset=first, detail_count=len(bins),
-                             detail=bins.astype("<f4", copy=False).tobytes(),
-                             peak_detail=peaks.astype("<f4", copy=False).tobytes() if peaks is not None else b"",
-                             image_leg=image_leg, image_detail=image_detail,
-                             seconds=seconds, hops=hops, continuous=continuous, windows=windows, gaps=gaps,
-                             fft_size=fft_size, full_window=full_window, rx_overload=rx_overload)
+        frame = dict(
+            self.snapshot, trace=trace, number=self.snapshot["number"] + 1, progress=1, error=None,
+            antenna=self.capture_antenna, gain=self.capture_gain, capture_focus=focus,
+            rate_hz=stream_rate if stream_rate is not None else getattr(self, "capture_rate", None),
+            bandwidth_hz=getattr(self, "capture_bandwidth", None), master_clock_hz=getattr(self, "master_clock", None),
+            fft_averages=getattr(self, "capture_averages", None),
+            low=low, high=high, detail_offset=first, detail_count=len(bins),
+            detail=bins.astype("<f4", copy=False).tobytes(),
+            peak_detail=peaks.astype("<f4", copy=False).tobytes() if peaks is not None else b"",
+            image_leg=image_leg, image_detail=image_detail,
+            waterfall_detail=waterfall.astype("<f4", copy=False).tobytes() if waterfall is not None else b"",
+            waterfall_start=waterfall_start,
+            seconds=seconds, hops=hops, continuous=continuous, windows=windows, gaps=gaps,
+            fft_size=fft_size, full_window=full_window, rx_overload=rx_overload,
+        )
 
-    def cache_detail(self):
-        frame = self.snapshot
-        self.recent_details.append((frame["number"], frame["detail"], frame["peak_detail"], frame["image_detail"]))
+        self.recent_details.append(frame)
+        self.snapshot = frame

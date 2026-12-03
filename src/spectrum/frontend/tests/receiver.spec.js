@@ -38,6 +38,7 @@ async function mockReceiver(page, overrides = {}) {
       const [low, high] = state.captureRange ?? state.focus ?? [70e6, 6e9];
       const power = {A: -70, B: -60, C: -50}[imageLeg] ?? -65;
       const trace = state.ready ? (state.trace ?? Array(32).fill(power)) : [];
+      const waterfallTrace = state.ready ? state.waterfallTrace?.() : null;
       if (state.ready) {
         number++;
         const powers = [power];
@@ -48,10 +49,12 @@ async function mockReceiver(page, overrides = {}) {
           powers.push(-60);
           if (peaks) powers.push(-55);
         }
+        if (waterfallTrace) powers.push(waterfallTrace);
         const packet = Buffer.alloc(powers.length * trace.length * 4);
         for (const [index, level] of powers.entries()) {
           for (let bin = 0; bin < trace.length; bin++) {
-            packet.writeFloatLE(index === 0 ? trace[bin] ?? -Infinity : level, (index * trace.length + bin) * 4);
+            const value = index === 0 ? trace[bin] : Array.isArray(level) ? level[bin] : level;
+            packet.writeFloatLE(value ?? -Infinity, (index * trace.length + bin) * 4);
           }
         }
         packets.set(number, packet);
@@ -66,7 +69,8 @@ async function mockReceiver(page, overrides = {}) {
         antenna: state.captureAntenna ?? state.antenna, antenna_error: state.antennaError,
         fft_averages: state.averages, requested_averages: state.averages,
         image_reject_available: true, image_reject_requested: state.imageRequested, image_leg: imageLeg,
-        image_set: imageSet, continuous: state.continuous, rate_hz: state.rate ?? 14e6, fft_size: 32768, gaps: 2,
+        image_set: imageSet, continuous: state.continuous, waterfall_peaks: Boolean(waterfallTrace),
+        rate_hz: state.rate ?? 14e6, fft_size: 32768, gaps: 2,
         fixed_tuning_spans_hz: state.fixedSpans, full_window: state.fullWindow, listen: state.listen,
       }});
     }
@@ -189,6 +193,36 @@ test('waterfall auto range fits both sliders to the displayed floor and peak', a
   await expect(lower).toHaveValue('-101');
   await expect(autoRange).toHaveAttribute('aria-pressed', 'false');
   expect(writes).toEqual([]);
+});
+
+test('a burst appears on one waterfall row with the peak-hold trace hidden', async ({page}) => {
+  const quiet = Array(32).fill(-100);
+  const burst = [...quiet];
+  burst[16] = -30;
+  let nextRow = quiet;
+  await mockReceiver(page, {
+    focus: [130e6, 132e6], continuous: true, trace: quiet,
+    waterfallTrace() {
+      const row = nextRow;
+      nextRow = quiet;
+      return row;
+    },
+  });
+  await page.goto('/');
+  const peakHold = page.getByRole('button', {name: 'Peak hold'});
+  await peakHold.click();
+  await expect(peakHold).toHaveAttribute('aria-pressed', 'false');
+  nextRow = burst;
+
+  const waterfall = page.locator('#waterfall');
+  await expect.poll(() => waterfall.evaluate(canvas => {
+    const pixels = canvas.getContext('2d').getImageData(canvas.width * 33 / 64, 0, 1, canvas.height).data;
+    const brightRows = [];
+    for (let row = 0; row < canvas.height; row++) {
+      if (pixels[4 * row] > 225) brightRows.push(row);
+    }
+    return brightRows.length === 1 && brightRows[0] > 0;
+  })).toBe(true);
 });
 
 test('waterfall auto range refits after scrolling and channel retuning while enabled', async ({page}) => {

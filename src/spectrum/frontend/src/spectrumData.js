@@ -93,7 +93,7 @@ export function decodeDetail(frame, buffer) {
   const length = frame.detail_count ?? groups * BINS_PER_OVERVIEW;
   const rawTraces = frame.peaks ? 2 : 1;
   // The normal payload is Raw C for a completed set, then minimum, Raw A and Raw B.
-  const traceCount = rawTraces + (frame.image_set ? 1 + 2 * rawTraces : 0);
+  const traceCount = rawTraces + (frame.image_set ? 1 + 2 * rawTraces : 0) + (frame.waterfall_peaks ? 1 : 0);
   if (groups === 0 || !Number.isInteger(length) || length <= 0 || length % groups !== 0
       || buffer.byteLength !== length * traceCount * Float32Array.BYTES_PER_ELEMENT) {
     throw new Error('Unexpected spectrum detail size');
@@ -130,7 +130,8 @@ export function decodeDetail(frame, buffer) {
     A: readImageTrace(frame.peaks),
     B: readImageTrace(frame.peaks),
   } : null;
-  return {levels, peakLevels, imageSet};
+  const waterfallLevels = frame.waterfall_peaks ? zoomLevels(takeBins()) : null;
+  return {levels, peakLevels, imageSet, waterfallLevels};
 }
 
 export function keepImageSet(frame, previous) {
@@ -152,7 +153,11 @@ export function selectSpectrumData(frame, view, source, waitingForImage, peakHol
     bins.length * (high - low) / (dataHigh - dataLow) <= DISPLAY_BINS) : -1;
   const values = level >= 0 ? trace.levels[level] : trace?.trace ?? [];
   const peaks = !rejected && peakHold && level >= 0 ? trace.peakLevels?.[level] : null;
-  return {low, high, dataLow, dataHigh, leg, rejected, values, peaks};
+  const waterfallLevels = trace?.waterfallLevels;
+  const waterfallValues = waterfallLevels
+    ? (level >= 0 ? waterfallLevels[level] : groupPeaks(waterfallLevels[0], waterfallLevels[0].length / values.length))
+    : values;
+  return {low, high, dataLow, dataHigh, leg, rejected, values, peaks, waterfallValues};
 }
 
 export function spectrumReadout({low, high, dataLow, dataHigh, values}, view, cursor) {
