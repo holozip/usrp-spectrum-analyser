@@ -21,7 +21,8 @@ const OutputList = memo(function OutputList({items, byAircraft, selected, select
           onClick={event => select(item.id, event.detail === 0)}>
           <time dateTime={item.timestamp}>{timeFormat.format(item.time)}</time>
           <span className="output-kind" data-type={item.type}>{OUTPUT_TYPES[item.type]}</span>
-          <span className="output-row-message">
+          <span className="output-row-message"
+            data-has-estimates={item.estimatedTemperature || item.estimatedBatteryVoltage ? true : undefined}>
             <strong>{item.title}</strong>{' '}
             <span className="output-row-summary">· {item.summary}</span>
           </span>
@@ -108,7 +109,7 @@ export default function OutputWorkspace({open, close, type, setType, listen, ban
   const waiting = type === 'pager' && receiving ? 'Waiting for pager messages…'
     : type === 'acars' && receiving ? 'Waiting for ACARS messages…'
       : type === 'telemetry' && receiving ? 'Waiting for telemetry packets…'
-        : type === 'burst_fsk' && receiving ? 'Waiting for CRC-verified bursts…'
+        : type === 'burst_fsk' && receiving ? 'Waiting for verified bursts…'
         : type === 'airband' && band?.enabled ? 'Waiting for airband recordings…' : 'No output received yet.';
 
   function scrollToResults() {

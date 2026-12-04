@@ -3,7 +3,7 @@ import {AIRBAND_MODE, AIRBAND_RANGE, AIRBAND_TITLE, channelEdges, FULL_RANGE} fr
 const airbandWidth = AIRBAND_RANGE[1] - AIRBAND_RANGE[0];
 export const PRIMARY_CHANNEL_TAB = 'channel-primary';
 export const NEW_CHANNEL_TAB = 'channel-new';
-export const BURST_FSK_MODES = ['zigbee_100k', 'fsk_4800'];
+export const BURST_FSK_MODES = ['zigbee_100k', 'fsk_4800', 'fsk_2000'];
 
 export const MODES = {
   usb: {label: 'USB · Upper sideband', width: 2700, min: 500, max: 4000},
@@ -17,6 +17,7 @@ export const MODES = {
   telemetry: {label: 'Telemetry · VHF pulse packets', width: 20000, min: 10000, max: 25000},
   zigbee_100k: {label: 'GB Smart Energy Zigbee · 100 ksymbol/s', width: 200000, min: 160000, max: 240000},
   fsk_4800: {label: '2DD4 FSK · 4.8 kbit/s', width: 120000, min: 100000, max: 160000},
+  fsk_2000: {label: '2DD4 FSK · 2 kbit/s', width: 70000, min: 55000, max: 90000},
   vhf_qpsk: {label: 'Orbit LN · VHF QPSK / 64-QAM', width: 12500, min: 12500, max: 25000},
   [AIRBAND_MODE]: {label: AIRBAND_TITLE, width: airbandWidth, min: airbandWidth, max: airbandWidth},
   iq: {label: 'IQ · Complex samples', width: 25000, min: 1000, max: 56000000},

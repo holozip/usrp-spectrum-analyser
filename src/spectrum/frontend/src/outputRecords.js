@@ -93,16 +93,24 @@ export function telemetryRecords(packets, receiverId) {
 export function burstFskRecords(packets, receiverId) {
   return (packets ?? []).map(packet => {
     const zigbee = packet.mode === 'zigbee_100k';
-    const protocol = zigbee ? 'GB Smart Energy Zigbee' : '2DD4 FSK';
+    const protocol = zigbee ? 'GB Smart Energy Zigbee' : packet.mode === 'fsk_2000' ? '2DD4 FSK · 2 kbit/s' : '2DD4 FSK';
+    const integrity = packet.fcs_kind === 'checksum' ? 'Checksum verified' : 'CRC verified';
     const role = {report: 'Report', reply: 'Reply'}[packet.packet_role];
     const slot = packet.slot_byte ? `Slot ${packet.slot_byte}` : null;
+    const estimatedTemperature = Number.isFinite(packet.estimated_temperature_c)
+      ? `${packet.estimated_temperature_c.toFixed(1)} °C` : null;
+    const estimatedBatteryVoltage = Number.isFinite(packet.estimated_battery_voltage_v)
+      ? `${packet.estimated_battery_voltage_v.toFixed(2)} V` : null;
     const fskTitle = [role || '2DD4 frame', packet.prefix].filter(Boolean).join(' · ');
     return record('burst_fsk', packet, receiverId, packet.received_at, {
       title: zigbee ? (packet.pan ? `Zigbee PAN ${packet.pan}` : 'Zigbee frame') : fskTitle,
-      summary: [frequencyMhz(packet.frequency_hz, 3), slot, 'CRC verified',
+      summary: [frequencyMhz(packet.frequency_hz, 3), slot,
+        estimatedTemperature && `Estimated temperature ${estimatedTemperature}`,
+        estimatedBatteryVoltage && `Estimated battery voltage ${estimatedBatteryVoltage}`, integrity,
         packet.spectral_inversion && 'Inverted IQ'].filter(Boolean).join(' · '),
       frequency: frequencyMhz(packet.frequency_hz, 3), facet: protocol,
-    }, [protocol, role, slot, packet.source, packet.destination, packet.nwk_originator, packet.raw_hex, packet.fcs]);
+      estimatedTemperature, estimatedBatteryVoltage,
+    }, [protocol, role, slot, packet.source, packet.destination, packet.nwk_originator, packet.raw_hex, packet.fcs, integrity]);
   });
 }
 

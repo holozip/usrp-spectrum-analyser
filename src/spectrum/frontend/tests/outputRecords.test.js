@@ -59,3 +59,18 @@ test('burst FSK output can filter by report or reply and the full slot byte', ()
   assert.match(reply.search, /reply.*slot 41/);
   assert.equal(generic.title, '2DD4 frame · 49ED');
 });
+
+test('2 kbit/s FSK reports show explicitly labeled estimates', () => {
+  const frame = {id: 1, received_at: '2026-12-04T18:00:00Z', frequency_hz: 868365000,
+    mode: 'fsk_2000', prefix: 'ADBA', fcs_kind: 'checksum', fcs: '10'};
+  const [packet, reply] = burstFskRecords([
+    {...frame, packet_role: 'report', estimated_temperature_c: 18.2, estimated_battery_voltage_v: 2.9},
+    {...frame, id: 2, packet_role: 'reply'},
+  ]);
+  assert.equal(packet.title, 'Report · ADBA');
+  assert.equal(packet.facet, '2DD4 FSK · 2 kbit/s');
+  assert.match(packet.summary, /Estimated temperature 18\.2 °C/);
+  assert.match(packet.summary, /Estimated battery voltage 2\.90 V/);
+  assert.match(packet.summary, /Checksum verified/);
+  assert.doesNotMatch(reply.summary, /Estimated/);
+});

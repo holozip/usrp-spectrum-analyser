@@ -167,7 +167,7 @@ outside the running capture.
 | GET | `/api/listen/acars` | Returns `{"messages": [...]}` with up to 100 VHF ACARS blocks, newest first. |
 | GET | `/api/listen/paging` | Returns `{"messages": [...]}` with up to 100 decoded pager messages, newest first. |
 | GET | `/api/listen/telemetry` | Returns `{"messages": [...]}` with up to 100 CRC-validated VHF telemetry packets, newest first. |
-| GET | `/api/listen/burst-fsk` | Returns `{"messages": [...]}` with up to 100 CRC-validated GB Smart Energy Zigbee and 2DD4 FSK frames, newest first. |
+| GET | `/api/listen/burst-fsk` | Returns `{"messages": [...]}` with up to 100 integrity-checked GB Smart Energy Zigbee and 2DD4 FSK frames, newest first. |
 | GET | `/api/listen/vhf-qpsk` | Returns `{"messages": [...]}` with up to 100 recovered VHF QPSK frames, newest first. |
 | POST | `/api/listen/orbit-peer` | Send the running Orbit channel's exact tune as `{"frequency_hz":154908200}`. Adds its observed peer or selects an existing Orbit channel covering it. Returns the listening state, `peer_channel_id` (`null` for the primary), and `survey_focus` covering both frequencies. Returns 409 if the peer is unknown or cannot fit the shared capture. |
 | GET | `/api/listen/vhf-qpsk.pcapng` | Download recent Orbit radio packets, recovered Ethernet and alternate-sync observations. Add `?live=1` to capture new records while Orbit LN decoding is active. |
@@ -176,7 +176,7 @@ outside the running capture.
 | GET | `/api/listen/orbit-ln.lua` | Download the Lua definitions for the Orbit radio and PHY interfaces. |
 
 `frequency_hz` is an integer in 70 MHz–6 GHz. It marks the carrier edge for
-`usb` and `lsb` and the filter centre for `nfm`, `wfm`, `wfm_stereo`, `am`, `acars`, `pager`, `telemetry`, `zigbee_100k`, `fsk_4800`, `vhf_qpsk`, `iq` and `dab`.
+`usb` and `lsb` and the filter centre for `nfm`, `wfm`, `wfm_stereo`, `am`, `acars`, `pager`, `telemetry`, `zigbee_100k`, `fsk_4800`, `fsk_2000`, `vhf_qpsk`, `iq` and `dab`.
 `filter_hz` is an optional integer. Defaults are 2,700 Hz for USB and LSB,
 12,500 Hz for NFM and Orbit LN, 200,000 Hz for WFM mono, 220,000 Hz for WFM Stereo, 10,000 Hz for AM and ACARS, 20,000 Hz for Pager and Telemetry, and 25,000 Hz for IQ.
 `iq` accepts filters from 1,000 to 56,000,000 Hz that fit the current continuous
@@ -250,7 +250,7 @@ Each packet contains `id`, UTC `received_at`, tuned `frequency_hz`, a 24-bit
 as space-separated `raw_hex`. `telemetry_revision` increments for each
 accepted packet. The log resets on receiver restart.
 
-The dashboard's **Burst FSK** output receives both of the following modes
+The dashboard's **Burst FSK** output receives the following modes
 from the primary channel and any independently added channels.
 
 - `zigbee_100k` uses a 200 kHz default filter (160–240 kHz). It accepts the
@@ -271,8 +271,18 @@ from the primary channel and any independently added channels.
   The `0D` layout also has an `extension_byte`. These fields are annotations
   for the observed layouts. Other CRC-valid lengths and types remain available
   as raw frames.
+- `fsk_2000` uses a 70 kHz default filter (55–90 kHz). It accepts the ten
+  bytes following the `2DD4` sync word observed at 868.365 MHz. The final
+  byte equals `(sum(frame[:9]) & 0xFF) ^ 0xD3`. Records expose it as `fcs`
+  with `fcs_kind: "checksum"`. The first two bytes appear as `prefix`,
+  the third as `message_type`, and the six data bytes as `body_hex`.
+  Types `05` and `0A` are reports and `65` and `6A` are replies.
+  Reports include
+  `estimated_battery_voltage_v` from bytes 4–5 divided by 100 and
+  `estimated_temperature_c` from bytes 6–7 divided by 10. Both words are
+  read big-endian. These units are inferred from captures.
 
-Both modes require a valid CRC before logging. The records include `mode`,
+Each mode checks its CRC or checksum before logging. The records include `mode`,
 `frequency_hz`, `carrier_offset_hz`, `spectral_inversion`, `received_at`,
 and `id`. A conjugated capture may be from an LO image. The listen state
 increments `burst_fsk_revision` for every accepted frame. The in-memory log

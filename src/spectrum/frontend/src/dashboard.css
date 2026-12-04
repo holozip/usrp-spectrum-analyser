@@ -341,6 +341,7 @@ button:focus-visible, select:focus-visible, input:focus-visible {
 .output-kind[data-type="telemetry"] { color: #a9e3ae; }
 .output-kind[data-type="airband"] { color: #d8c3ff; }
 .output-row-message { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.output-row-message[data-has-estimates] { white-space: normal; overflow-wrap: anywhere; }
 .output-row time, .output-row-summary { color: #a7babd; }
 .output-reader { padding: 10px 12px; border-top: 1px solid #35454a; overflow-wrap: anywhere; }
 .output-reader:focus-visible { outline: 2px solid #79e4ce; outline-offset: -2px; }
