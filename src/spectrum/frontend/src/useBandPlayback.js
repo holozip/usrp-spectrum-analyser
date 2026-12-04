@@ -5,6 +5,22 @@ import {deleteBandTimeline, fetchBandTimeline} from './receiverApi.js';
 // permission to the same media element that will play completed clips.
 const SILENCE = 'data:audio/wav;base64,UklGRkQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSAAAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==';
 
+function compareClips(a, b) {
+  const order = a.sequence != null && b.sequence != null
+    ? a.sequence - b.sequence : a.ended_at.localeCompare(b.ended_at);
+  return order || a.id.localeCompare(b.id);
+}
+
+function adjacentClip(timeline, selected, direction) {
+  if (!selected) return null;
+  let nearest = null;
+  for (const clip of timeline?.transmissions ?? []) {
+    if (direction * compareClips(clip, selected) > 0
+        && (!nearest || direction * compareClips(clip, nearest) < 0)) nearest = clip;
+  }
+  return nearest;
+}
+
 export function useBandPlayback(revision, archiveId) {
   const player = useRef(null);
   const session = useRef({timeline: null, queue: [], current: null, selected: null, auto: false, unlocking: false});
@@ -47,7 +63,8 @@ export function useBandPlayback(revision, archiveId) {
   function start(task) {
     const state = session.current;
     const audio = player.current;
-    const url = '/api/band-monitor/audio/' + encodeURIComponent(task.clip.id) + '.wav';
+    const url = '/api/band-monitor/audio/' + encodeURIComponent(task.clip.id) + '.wav'
+      + (task.automatic ? '?normalize=1' : '');
     state.current = task;
     state.selected = task.clip;
     state.unlocking = false;
@@ -70,15 +87,35 @@ export function useBandPlayback(revision, archiveId) {
     }
   }
 
-  function replay(clip) {
+  function replay(clip, {automatic = false, resume = true} = {}) {
     const state = session.current;
     const audio = player.current;
     state.queue = state.queue.filter(task => task.clip.id !== clip.id);
-    if (state.current?.automatic && state.current.clip.id !== clip.id && !audio.ended) {
+    if (resume && state.current?.automatic && state.current.clip.id !== clip.id && !audio.ended) {
       state.queue.unshift({...state.current, offset: audio.currentTime});
     }
     setQueued(state.queue.length);
-    start({clip, automatic: false});
+    start({clip, automatic});
+  }
+
+  function previousClip() {
+    const state = session.current;
+    const clip = adjacentClip(state.timeline, state.selected, -1);
+    if (clip) replay(clip, {automatic: state.auto});
+  }
+
+  function skipClip() {
+    const state = session.current;
+    const clip = adjacentClip(state.timeline, state.selected, 1);
+    if (clip) {
+      replay(clip, {automatic: state.auto, resume: false});
+      return;
+    }
+    state.current = null;
+    player.current.pause();
+    setPlaying(null);
+    setAudioError(null);
+    playNext();
   }
 
   function toggleAutoplay() {
@@ -146,8 +183,7 @@ export function useBandPlayback(revision, archiveId) {
     const seen = new Set(previous.transmissions.map(clip => clip.id));
     const incoming = next.transmissions.filter(clip => clip.sequence == null
       ? !seen.has(clip.id) : clip.sequence > previous.revision);
-    incoming.sort((a, b) => a.sequence != null && b.sequence != null
-      ? a.sequence - b.sequence : a.ended_at.localeCompare(b.ended_at));
+    incoming.sort(compareClips);
     state.queue = state.queue.filter(task => retained.has(task.clip.id));
     state.queue.push(...incoming.map(clip => ({clip, automatic: true})));
     setQueued(state.queue.length);
@@ -184,6 +220,9 @@ export function useBandPlayback(revision, archiveId) {
 
   return {
     timeline, loadError, player, selected, playing, audioError, autoplay, queued, replay, toggleAutoplay, clearTimeline,
+    previousClip, skipClip,
+    canGoPrevious: Boolean(adjacentClip(timeline, selected, -1)),
+    canSkip: Boolean(selected && (autoplay || playing || adjacentClip(timeline, selected, 1))),
     events: {
       onEnded: ended,
       onPlaying: () => setPlaying(session.current.unlocking ? null : session.current.selected),

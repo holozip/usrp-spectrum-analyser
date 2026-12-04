@@ -21,6 +21,10 @@ MIN_CARRIER_SECONDS = 0.18
 MIN_CLEAR_AUDIO_SECONDS = 0.10
 CALIBRATION_SECONDS = 0.75
 MAX_CLIP_SECONDS = 60
+AUDIO_ACTIVITY_WINDOW_SECONDS = 0.50
+STEADY_AUDIO_SECONDS = 2.0
+AUDIO_VARIATION_RATIO = 10 ** (2.5 / 10)
+AUDIO_TAIL_SECONDS = 0.20
 
 
 def carrier_frequency(index):
@@ -38,6 +42,10 @@ class Recording:
     carrier_blocks: int = 0
     clear_audio_blocks: int = 0
     previous_audio: np.ndarray | None = None
+    audio_levels: list[float] = field(default_factory=list)
+    last_activity: int = 0
+    clear_audio_at_activity: int = 0
+    waiting_for_audio: bool = False
 
 
 class AirbandDetector:
@@ -56,6 +64,9 @@ class AirbandDetector:
         self.hang_blocks = round(HANG_SECONDS / self.block_seconds)
         self.min_carrier_blocks = ceil(MIN_CARRIER_SECONDS / self.block_seconds)
         self.min_audio_blocks = ceil(MIN_CLEAR_AUDIO_SECONDS / self.block_seconds)
+        self.activity_blocks = ceil(AUDIO_ACTIVITY_WINDOW_SECONDS / self.block_seconds)
+        self.steady_blocks = ceil(STEADY_AUDIO_SECONDS / self.block_seconds)
+        self.audio_tail_blocks = ceil(AUDIO_TAIL_SECONDS / self.block_seconds)
         self.calibration_frames = ceil(CALIBRATION_SECONDS / self.block_seconds) * self.frames_per_block
         self.quiet_power = None
         self.noise_rise = -expm1(-self.block_seconds / 0.75)
@@ -134,6 +145,7 @@ class AirbandDetector:
             audio = self.demodulate(carrier, recording, block)
             if hot[carrier]:
                 self.append_signal(recording, audio, end)
+                self.check_steady_audio(carrier, recording)
             else:
                 # Preserve timing through brief fades without playing amplified noise.
                 recording.frames.append(bytes(audio.size * 2))
@@ -173,20 +185,61 @@ class AirbandDetector:
         spectrum = np.abs(fft.rfft(frame * self.audio_window)) ** 2
         voice = spectrum[self.voice_bins]
         energy = voice.sum()
+        recording.audio_levels.append(float(energy))
         if energy < self.min_voice_energy or energy < 0.55 * spectrum[self.audio_bins_mask].sum():
             return
         flatness = np.exp(np.log(np.maximum(voice, 1e-12)).mean()) / voice.mean()
         if flatness < 0.32:
             recording.clear_audio_blocks += 1
 
+    def audio_varies(self, recording):
+        low, high = np.quantile(recording.audio_levels, (0.10, 0.90))
+        return high > max(low * AUDIO_VARIATION_RATIO, self.min_voice_energy)
+
+    def check_steady_audio(self, carrier, recording):
+        if len(recording.audio_levels) < self.activity_blocks:
+            return
+        varied = self.audio_varies(recording)
+        recording.audio_levels.clear()
+        if varied:
+            recording.waiting_for_audio = False
+            recording.last_activity = recording.last_signal
+            recording.clear_audio_at_activity = recording.clear_audio_blocks
+            return
+        if not recording.waiting_for_audio:
+            if recording.last_signal - recording.last_activity < self.steady_blocks:
+                return
+            if (recording.last_activity >= self.min_carrier_blocks
+                    and recording.clear_audio_at_activity >= self.min_audio_blocks):
+                cutoff = recording.last_activity + self.audio_tail_blocks
+                self.save_recording(carrier, recording, cutoff, incomplete=False)
+            recording.waiting_for_audio = True
+        # Keep the demodulator warm and a short lead-in for speech returning
+        # on the same carrier. Do not accumulate clips while the hiss is steady.
+        recording.frames = recording.frames[-self.audio_tail_blocks:]
+        recording.last_signal = len(recording.frames)
+        recording.started = recording.ended - recording.last_signal * self.block_seconds
+        recording.carrier_blocks = 0
+        recording.clear_audio_blocks = 0
+        recording.last_activity = 0
+        recording.clear_audio_at_activity = 0
+
+    def save_recording(self, carrier, recording, cutoff, *, incomplete):
+        ended = recording.ended - (recording.last_signal - cutoff) * self.block_seconds
+        self.save(carrier, recording.started, ended, b"".join(recording.frames[:cutoff]), incomplete)
+
     def finish(self, carrier, incomplete=False):
         recording = self.active.pop(carrier)
+        # A short reply can end before the next full activity window.
+        if (recording.waiting_for_audio and len(recording.audio_levels) >= self.min_audio_blocks
+                and self.audio_varies(recording)):
+            recording.waiting_for_audio = False
         if self.qualifies(recording):
-            self.save(carrier, recording.started, recording.ended,
-                      b"".join(recording.frames[:recording.last_signal]), incomplete)
+            self.save_recording(carrier, recording, recording.last_signal, incomplete=incomplete)
 
     def qualifies(self, recording):
-        return recording.carrier_blocks >= self.min_carrier_blocks and recording.clear_audio_blocks >= self.min_audio_blocks
+        return (not recording.waiting_for_audio and recording.carrier_blocks >= self.min_carrier_blocks
+                and recording.clear_audio_blocks >= self.min_audio_blocks)
 
     def active_frequencies(self):
         return tuple(sorted(carrier_frequency(carrier) for carrier, recording in self.active.items()

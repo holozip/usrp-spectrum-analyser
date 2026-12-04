@@ -214,12 +214,31 @@ test('live markers replay the latest clip and autoplay stacks overlapping transm
     expect(fresh.map(clip => clip.frequency_hz)).toEqual(carriers);
     const urls = fresh.map(clip => '/api/band-monitor/audio/' + clip.id + '.wav');
     expect(await page.evaluate(() => window.bandPlaybackEvents)).toEqual(
-      urls.flatMap(url => [{type: 'playing', url}, {type: 'ended', url}]));
+      urls.map(url => url + '?normalize=1').flatMap(url => [{type: 'playing', url}, {type: 'ended', url}]));
+
+    const controls = page.getByRole('group', {name: 'Airband playback'});
+    const player = controls.locator('audio');
+    const previous = controls.getByRole('button', {name: 'Previous clip'});
+    const skip = controls.getByRole('button', {name: 'Skip clip'});
+    await previous.click();
+    await expect(player).toHaveAttribute('src', urls[0] + '?normalize=1');
+    await skip.click();
+    await expect(player).toHaveAttribute('src', urls[1] + '?normalize=1');
+    await expect(playing).toHaveAttribute('data-frequency-hz', String(carriers[1]));
+
+    // Revisiting the previous clip queues an interrupted autoplay recording.
+    // Skip advances to that clip once and then stops promptly at the end of the queue.
+    await previous.click();
+    await expect(player).toHaveAttribute('src', urls[0] + '?normalize=1');
+    await skip.click();
+    await expect(player).toHaveAttribute('src', urls[1] + '?normalize=1');
+    await skip.click();
+    await expect.poll(() => player.evaluate(audio => audio.paused)).toBe(true);
+    await expect(playing).toHaveCount(0);
 
     await page.getByRole('button', {name: '2 monitored frequencies'}).click();
     await page.getByRole('button', {name: 'Replay latest clip at 125.00000 MHz'}).click();
     await expect(panel).toBeVisible();
-    const player = page.locator('.band-player audio');
     await expect(player).toHaveAttribute('src', urls[0]);
     await expect(playing).toHaveAttribute('data-frequency-hz', String(carriers[0]));
     await player.evaluate(audio => audio.pause());

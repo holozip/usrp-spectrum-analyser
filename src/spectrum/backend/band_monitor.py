@@ -26,11 +26,47 @@ AIRBAND_PRESET = "civil-vhf-airband"
 AIRBAND_MODE = "air_band_monitor"
 MAX_CLIPS = 100
 MAX_AUDIO_BYTES = 64 * 1024 * 1024
+PCM_FULL_SCALE = 32768
+PLAYBACK_TARGET_RMS = 0.125 * PCM_FULL_SCALE
+PLAYBACK_MAX_PEAK = int(0.89 * PCM_FULL_SCALE)
+PLAYBACK_MAX_GAIN = 4
+PLAYBACK_MIN_RMS = 0.003 * PCM_FULL_SCALE
 log = logging.getLogger(__name__)
 
 
 def utc_timestamp(seconds):
     return datetime.fromtimestamp(seconds, timezone.utc).isoformat(timespec="milliseconds")
+
+
+def clip_wav(pcm):
+    buffer = BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setparams((1, 2, AUDIO_RATE, 0, "NONE", "not compressed"))
+        wav.writeframes(pcm)
+    return buffer.getvalue()
+
+
+def normalize_playback(wav):
+    with wave.open(BytesIO(wav), "rb") as recording:
+        samples = np.frombuffer(recording.readframes(recording.getnframes()), dtype="<i2").astype(np.float32)
+    if not samples.size:
+        return wav
+    peak = float(max(samples.max(), -samples.min()))
+    if peak == 0:
+        return wav
+
+    # Estimate the level from active 50 ms windows so pauses do not raise the gain.
+    starts = np.arange(0, samples.size, AUDIO_RATE // 20)
+    power = np.add.reduceat(np.square(samples), starts) / np.diff(starts, append=samples.size)
+    active = power[power >= max(PLAYBACK_MIN_RMS ** 2, power.max() * 0.01)]
+    gain = 1
+    if active.size:
+        rms = np.sqrt(np.quantile(active, 0.75))
+        gain = min(PLAYBACK_TARGET_RMS / rms, PLAYBACK_MAX_GAIN)
+    gain = min(gain, PLAYBACK_MAX_PEAK / peak)
+    if gain == 1:
+        return wav
+    return clip_wav(np.rint(samples * gain).astype("<i2").tobytes())
 
 
 class BandMonitor:
@@ -101,10 +137,13 @@ class BandMonitor:
             self.cleared_revision = self.revision
             return self.timeline()
 
-    def audio(self, clip_id):
+    def audio(self, clip_id, *, normalized=False):
         with self._lock:
             entry = self.archive.get(clip_id)
-        return entry[1] if entry else None
+        if entry is None:
+            return None
+        wav = entry[1]
+        return normalize_playback(wav) if normalized else wav
 
     def tap(self, capture, session):
         return BandTap(self, capture, session) if session is not None else nullcontext()
@@ -129,12 +168,7 @@ class BandMonitor:
                 self.gaps += 1
 
     def save(self, carrier, started, ended, pcm, incomplete):
-        rate = AUDIO_RATE
-        buffer = BytesIO()
-        with wave.open(buffer, "wb") as wav:
-            wav.setparams((1, 2, rate, 0, "NONE", "not compressed"))
-            wav.writeframes(pcm)
-        audio = buffer.getvalue()
+        audio = clip_wav(pcm)
         clip_id = uuid4().hex
         step = int(CARRIER_STEPS[carrier])
         # 8.33 kHz designators end in .005, .010 or .015 within each 25 kHz block.
@@ -143,7 +177,7 @@ class BandMonitor:
             "id": clip_id, "frequency_hz": carrier_frequency(carrier),
             "channel_hz": AIRBAND_RANGE[0] + block * 25_000 + (position + 1) * 5_000,
             "started_at": utc_timestamp(started), "ended_at": utc_timestamp(ended),
-            "duration_seconds": round(len(pcm) / (2 * rate), 3), "incomplete": incomplete,
+            "duration_seconds": round(len(pcm) / (2 * AUDIO_RATE), 3), "incomplete": incomplete,
         }
         with self._lock:
             self.revision += 1

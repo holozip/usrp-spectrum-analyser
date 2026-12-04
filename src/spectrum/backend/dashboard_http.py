@@ -46,7 +46,7 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
     def do_GET(self):
         if self.handle_bookmarks():
             return
-        path = self.path.partition("?")[0]
+        path, _, query = self.path.partition("?")
         if path == "/":
             self.serve_index()
         elif self.path in ("/api/sweep", "/api/sweep?survey=1"):
@@ -100,7 +100,7 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
             self.reply_json(200, self.receiver_state.band_monitor.timeline())
         elif path.startswith("/api/band-monitor/audio/") and path.endswith(".wav"):
             clip_id = path.removeprefix("/api/band-monitor/audio/").removesuffix(".wav")
-            audio = self.receiver_state.band_monitor.audio(clip_id)
+            audio = self.receiver_state.band_monitor.audio(clip_id, normalized=query == "normalize=1")
             if audio is None:
                 self.send_error(404)
             else:

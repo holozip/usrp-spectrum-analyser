@@ -292,6 +292,8 @@ button:focus-visible, select:focus-visible, input:focus-visible {
   padding: 7px 12px; border: 1px solid #35454a; border-radius: 8px; background: #171f23; font-size: .85rem; }
 .band-player[hidden] { display: none; }
 .band-player audio { width: min(100%, 360px); height: 36px; }
+.band-player-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.band-player-actions button { padding: 6px 10px; font-size: .85rem; }
 .band-player p { margin: 0; color: #ffb4ae; }
 
 #output-toggle[aria-expanded="true"], .output-types button[aria-pressed="true"] {

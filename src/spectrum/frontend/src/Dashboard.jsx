@@ -20,10 +20,14 @@ import {SidebarTabs, SidebarTabPanel} from './SidebarTabs.jsx';
 const OutputWorkspace = lazy(() => import('./OutputWorkspace.jsx'));
 
 function BandPlayer({playback}) {
-  const {player, selected, audioError, events} = playback;
+  const {player, selected, audioError, events, previousClip, skipClip, canGoPrevious, canSkip} = playback;
   return <div className="band-player" role="group" aria-label="Airband playback" hidden={!selected && !audioError}>
     {selected && <span>Airband recording · Channel {(selected.channel_hz / 1e6).toFixed(3)}</span>}
     <audio ref={player} controls preload="none" hidden={!selected} aria-label="Recorded transmission" {...events} />
+    {selected && <div className="band-player-actions">
+      <button type="button" disabled={!canGoPrevious} onClick={previousClip}>Previous clip</button>
+      <button type="button" disabled={!canSkip} onClick={skipClip}>Skip clip</button>
+    </div>}
     {audioError && <p role="alert">{audioError}</p>}
   </div>;
 }

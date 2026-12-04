@@ -1,19 +1,69 @@
 import unittest
+from io import BytesIO
+from math import ceil
 from threading import Event
 from time import monotonic, sleep
+import wave
 
 import numpy as np
 
 from src.spectrum.backend.band_monitor import (
-    AIRBAND_PRESET, AIRBAND_RANGE, AIRBAND_SPACING, CARRIER_STEPS, AirbandDetector, BandMonitor,
+    AIRBAND_PRESET, AIRBAND_RANGE, AIRBAND_SPACING, CARRIER_STEPS, AirbandDetector, BandMonitor, clip_wav,
+    normalize_playback,
 )
 from src.spectrum.backend.demodulation import AUDIO_RATE, signal
+from src.spectrum.backend.demodulators.airband import Recording
 from src.spectrum.backend.listening import IQCapture
 from src.spectrum.backend.transcription import TranscriptResult
 
 
+def wav_samples(body):
+    with wave.open(BytesIO(body), "rb") as recording:
+        return np.frombuffer(recording.readframes(recording.getnframes()), dtype="<i2").astype(np.float32)
+
+
+class BandPlaybackLevelTests(unittest.TestCase):
+    def test_quiet_audio_is_boosted_and_loud_audio_is_reduced_despite_pauses(self):
+        time = np.arange(AUDIO_RATE // 4) / AUDIO_RATE
+        tone = np.sin(2 * np.pi * 650 * time)
+        # Silence takes up most of the quiet clip, as can happen through fades.
+        quiet = np.pad((tone * 2200).astype("<i2"), (AUDIO_RATE, AUDIO_RATE))
+        loud = (tone * 16000).astype("<i2")
+
+        quiet_out = wav_samples(normalize_playback(clip_wav(quiet.tobytes())))
+        loud_out = wav_samples(normalize_playback(clip_wav(loud.tobytes())))
+        self.assertEqual(quiet_out.size, quiet.size)
+        self.assertEqual(loud_out.size, loud.size)
+        self.assertFalse(np.any(quiet_out[:AUDIO_RATE]))
+        self.assertFalse(np.any(quiet_out[-AUDIO_RATE:]))
+        self.assertAlmostEqual(np.sqrt(np.mean(quiet_out[AUDIO_RATE:-AUDIO_RATE] ** 2)), 4096, delta=2)
+        self.assertAlmostEqual(np.sqrt(np.mean(loud_out ** 2)), 4096, delta=2)
+
+    def test_near_silence_stays_quiet_and_short_clips_respect_gain_and_peak_limits(self):
+        for pcm in (b"", bytes(400), np.full(200, 20, dtype="<i2").tobytes()):
+            wav = clip_wav(pcm)
+            self.assertEqual(normalize_playback(wav), wav)
+
+        quiet = np.resize(np.array([-400, 400], dtype="<i2"), 200)
+        self.assertEqual(np.max(np.abs(wav_samples(normalize_playback(clip_wav(quiet.tobytes()))))), 1600)
+
+        quiet[0] = -32768
+        limited = wav_samples(normalize_playback(clip_wav(quiet.tobytes())))
+        self.assertLessEqual(np.max(np.abs(limited)), 0.89 * 32768)
+        self.assertLess(limited[0], -28000)
+
+
 @unittest.skipIf(signal is None, "Band Monitor requires SciPy")
 class BandArchiveTests(unittest.TestCase):
+    def test_normalized_playback_preserves_the_archived_audio(self):
+        monitor = BandMonitor(True)
+        pcm = np.resize(np.array([-2000, 2000], dtype="<i2"), 200).tobytes()
+        monitor.save(0, 1, 2, pcm, False)
+        [clip] = monitor.timeline()["transmissions"]
+        self.assertNotEqual(monitor.audio(clip["id"], normalized=True), clip_wav(pcm))
+        self.assertEqual(monitor.audio(clip["id"]), clip_wav(pcm))
+        self.assertEqual(monitor.audio_bytes, len(clip_wav(pcm)))
+
     def test_clear_removes_audio_and_ignores_late_transcription_results(self):
         started = Event()
         release = Event()
@@ -60,6 +110,54 @@ class BandArchiveTests(unittest.TestCase):
 
 @unittest.skipIf(signal is None, "Band Monitor requires SciPy")
 class BandCoverageTests(unittest.TestCase):
+    def test_steady_audio_stops_recording_until_a_short_call_returns(self):
+        center = sum(AIRBAND_RANGE) / 2
+        rate = 32_000_000
+        capture = IQCapture(center, rate, (center - rate / 2, center + rate / 2), AIRBAND_RANGE)
+        clips = []
+        detector = AirbandDetector(capture, lambda *clip: clips.append(clip))
+        carrier = 200
+        recording = Recording(None, np.empty(0), 0, 0)
+        detector.active[carrier] = recording
+        block_samples = ceil(detector.block_seconds * AUDIO_RATE)
+        block_number = 0
+
+        def feed(seconds, amplitude):
+            nonlocal block_number
+            for _ in range(round(seconds / detector.block_seconds)):
+                start = block_number * block_samples
+                phase = 2 * np.pi * 850 * (start + np.arange(block_samples)) / AUDIO_RATE
+                audio = amplitude(block_number) * np.sin(phase)
+                block_number += 1
+                detector.append_signal(recording, audio, block_number * detector.block_seconds)
+                detector.check_steady_audio(carrier, recording)
+
+        # A stable, tonal interferer satisfies the original spectral test.
+        feed(6, lambda _: 0.10)
+        self.assertTrue(recording.waiting_for_audio)
+        self.assertEqual(detector.active_frequencies(), ())
+        self.assertEqual(clips, [])
+        self.assertLessEqual(len(recording.frames), detector.audio_tail_blocks + detector.activity_blocks)
+
+        varied = lambda block: 0.03 if (block // 4) % 2 else 0.18
+        begins = recording.ended
+        feed(1, varied)
+        ends = recording.ended
+        feed(4, lambda _: 0.10)
+        self.assertTrue(recording.waiting_for_audio)
+        self.assertEqual(len(clips), 1)
+        _, started, ended, _, incomplete = clips[0]
+        self.assertAlmostEqual(started, begins, delta=0.7)
+        self.assertAlmostEqual(ended, ends, delta=0.7)
+        self.assertFalse(incomplete)
+
+        # Preserve a short reply even if the RF carrier stops partway through
+        # the window that ends the wait for audio.
+        feed(0.3, varied)
+        detector.finish(carrier)
+        self.assertEqual(len(clips), 2)
+        self.assertLess(clips[1][2] - clips[1][1], 1)
+
     def test_noise_floor_adapts_per_carrier_and_relearns_for_new_capture(self):
         center = sum(AIRBAND_RANGE) / 2
         rate = 24_000_000
