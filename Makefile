@@ -6,6 +6,7 @@ CUDA_ARCHITECTURES ?= native
 .PHONY: firmware-build firmware-diagnose firmware-install firmware-install-retune
 .PHONY: transcription-setup transcription-setup-atco2 transcription-setup-cuda
 .PHONY: paging-setup
+.PHONY: ramses-setup
 
 PAGING_RELEASE := 1.6.1
 PAGING_ARCHIVE := build/paging/multimon-ng-$(PAGING_RELEASE).tar.gz
@@ -40,6 +41,10 @@ $(PAGING_ARCHIVE):
 		https://api.github.com/repos/EliasOenal/multimon-ng/tarball/$(PAGING_RELEASE)
 	printf '%s  %s\n' "$(PAGING_SHA256)" "$@.tmp" | sha256sum --check
 	mv "$@.tmp" "$@"
+
+# Install the full RAMSES-II payload registry in the receiver's local build directory.
+ramses-setup:
+	uv --cache-dir build/ramses/uv-cache pip install --python "$(PYTHON)" --target build/ramses/python --only-binary :all: ramses-rf==0.61.5
 
 # Install the optional local English recognizer used by Band Monitor.
 transcription-setup:

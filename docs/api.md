@@ -167,7 +167,9 @@ outside the running capture.
 | GET | `/api/listen/acars` | Returns `{"messages": [...]}` with up to 100 VHF ACARS blocks, newest first. |
 | GET | `/api/listen/paging` | Returns `{"messages": [...]}` with up to 100 decoded pager messages, newest first. |
 | GET | `/api/listen/telemetry` | Returns `{"messages": [...]}` with up to 100 CRC-validated VHF telemetry packets, newest first. |
-| GET | `/api/listen/burst-fsk` | Returns `{"messages": [...]}` with up to 100 integrity-checked GB Smart Energy Zigbee and 2DD4 FSK frames, newest first. |
+| GET | `/api/listen/burst-fsk` | Returns `{"messages": [...]}` with up to 100 integrity-checked Zigbee, 2DD4 FSK, and RAMSES frames, newest first. |
+| GET | `/api/listen/ramses-devices` | Returns the primary channel's RAMSES device map. |
+| GET | `/api/listen/channels/{id}/ramses-devices` | Returns an added channel's RAMSES device map. |
 | GET | `/api/listen/vhf-qpsk` | Returns `{"messages": [...]}` with up to 100 recovered VHF QPSK frames, newest first. |
 | POST | `/api/listen/orbit-peer` | Send the running Orbit channel's exact tune as `{"frequency_hz":154908200}`. Adds its observed peer or selects an existing Orbit channel covering it. Returns the listening state, `peer_channel_id` (`null` for the primary), and `survey_focus` covering both frequencies. Returns 409 if the peer is unknown or cannot fit the shared capture. |
 | GET | `/api/listen/vhf-qpsk.pcapng` | Download recent Orbit radio packets, recovered Ethernet and alternate-sync observations. Add `?live=1` to capture new records while Orbit LN decoding is active. |
@@ -176,7 +178,7 @@ outside the running capture.
 | GET | `/api/listen/orbit-ln.lua` | Download the Lua definitions for the Orbit radio and PHY interfaces. |
 
 `frequency_hz` is an integer in 70 MHz–6 GHz. It marks the carrier edge for
-`usb` and `lsb` and the filter centre for `nfm`, `wfm`, `wfm_stereo`, `am`, `acars`, `pager`, `telemetry`, `zigbee_100k`, `fsk_4800`, `fsk_2000`, `vhf_qpsk`, `iq` and `dab`.
+`usb` and `lsb` and the filter centre for `nfm`, `wfm`, `wfm_stereo`, `am`, `acars`, `pager`, `telemetry`, `zigbee_100k`, `fsk_4800`, `fsk_2000`, `ramses`, `vhf_qpsk`, `iq` and `dab`.
 `filter_hz` is an optional integer. Defaults are 2,700 Hz for USB and LSB,
 12,500 Hz for NFM and Orbit LN, 200,000 Hz for WFM mono, 220,000 Hz for WFM Stereo, 10,000 Hz for AM and ACARS, 20,000 Hz for Pager and Telemetry, and 25,000 Hz for IQ.
 `iq` accepts filters from 1,000 to 56,000,000 Hz that fit the current continuous
@@ -281,12 +283,44 @@ from the primary channel and any independently added channels.
   `estimated_battery_voltage_v` from bytes 4–5 divided by 100 and
   `estimated_temperature_c` from bytes 6–7 divided by 10. Both words are
   read big-endian. These units are inferred from captures.
+- `ramses` uses a 180 kHz default filter (160–240 kHz) for the 38.4 kbaud
+  Honeywell FSK bursts observed near 868.301 MHz. It unwraps UART and
+  Manchester, then checks the declared length and the one-byte additive
+  checksum. Records include `verb`, `opcode`, `source`, `destination`,
+  `addresses`, `payload_hex`, `frame_header`, and `ramses_variant`. Clear
+  payloads may include `decoded_payload` (an object or array of objects),
+  `setpoints_c`, `temperatures_c`, `relay_demand_percent`, or `device_model`.
+  `payload_status` is `decoded`, `request`, `raw`, or `protected`. The
+  `request` status identifies recognized requests with a zero selector
+  and no decoded arguments. A `raw` packet
+  passed the frame checksum and its payload is available as hex. The optional
+  `make ramses-setup` target installs the pinned RAMSES-RF receive-only
+  payload registry under `build/ramses/python` for expanded clear-payload
+  coverage. It requires Python 3.13 or newer and `uv`. Restart the receiver
+  after installing it. Built-in decoders cover fields observed in the local
+  captures. [RAMSES-RF decoder reference](https://github.com/ramses-rf/ramses_rf/tree/0.61.5/src/ramses_rf/payloads)
+- High-header-bit Honeywell frames retain `payload_opaque` and the complete
+  payload hex. Recognized Jasper and RF3 prefix layouts expose
+  `protected_prefix_hex`, `protected_body_hex`, and `packet_counter` (the
+  low byte, 0–255). `packet_sequence` is the big-endian interpretation of
+  bytes 3–4, consistent with published RF3 captures. The suffix is shown as
+  opaque bytes. [RF3 sequence analysis](https://github.com/ramses-rf/ramses_rf/issues/332#issuecomment-3511396508)
 
 Each mode checks its CRC or checksum before logging. The records include `mode`,
 `frequency_hz`, `carrier_offset_hz`, `spectral_inversion`, `received_at`,
 and `id`. A conjugated capture may be from an LO image. The listen state
 increments `burst_fsk_revision` for every accepted frame. The in-memory log
 survives channel changes and resets on receiver restart.
+
+The RAMSES device map is per active channel and starts when its RAMSES
+passband is selected. It collects device addresses, reported models, decoded
+zone indexes, message counts, and directed links independently of the 100-frame
+log. A link represents packets addressed from one device to another. Each
+device's `recent_minutes` contains nonempty `[unix_minute, transmitted_count]`
+buckets for the most recent 60 minutes, including `current_minute`. First
+and last observations, totals, and links cover the active passband session.
+The map retains up to 256 devices and 512 links in memory. Changing the
+passband or restarting the receiver starts a new session.
 
 VHF QPSK mode accepts 10 ksymbol/s bursts with the CML 4-QAM sync word
 `11D12212122E`, the observed pilot pattern, and the header code. GE MDS Orbit

@@ -8,6 +8,7 @@ import {
   validSettings,
 } from './channelSettings.js';
 import {OrbitChannels, OrbitCapture, OrbitPeer} from './OrbitChannel.jsx';
+import {RamsesDeviceMap} from './RamsesDeviceMap.jsx';
 import {SidebarPanel} from './SidebarPanel.jsx';
 import {SidebarTabs, SidebarTabPanel} from './SidebarTabs.jsx';
 import {AIRBAND_MODE, AIRBAND_RANGE} from './spectrumData.js';
@@ -271,10 +272,12 @@ function PrimaryChannelPanel({receiver, start, stop, openOutput, band, playback,
 }
 
 export function ChannelPanel({
-  receiver, start, stop, changeExtra, closeTab, openOrbitPeer, close, openOutput, confirmSetting, band, playback, demo,
+  receiver, start, stop, changeExtra, closeTab, openOrbitPeer, close, openOutput, confirmSetting, band, playback, demo, visible,
 }) {
   const {tabs, selectedTab, selectTab, state, pending, error} = receiver;
   const selected = tabs.find(tab => tab.id === selectedTab);
+  const selectedChannel = selectedTab === PRIMARY_CHANNEL_TAB ? state : selected?.channel;
+  const ramses = visible && selectedChannel?.settings?.mode === 'ramses' ? selectedChannel : null;
   const orbitChannels = [state, ...(state.channels ?? [])].filter(channel => channel.settings?.mode === 'vhf_qpsk');
   const orbitTunes = orbitChannels.map(channel => channel.settings);
   if (state.settings?.mode === 'vhf_qpsk') orbitTunes.push(...(state.additional_channels ?? []));
@@ -314,6 +317,8 @@ export function ChannelPanel({
             demo={demo} change={changeExtra} openOutput={openOutput} />}
       </div>
     </SidebarTabPanel>)}
+    {ramses && <RamsesDeviceMap key={`${ramses.id ?? 'main'}-${ramses.settings.frequency_hz}-${ramses.settings.filter_hz}`}
+      channelId={ramses.id} />}
     {peer && <OrbitPeer hint={peer} pending={pending} open={openOrbitPeer} />}
     {orbitSelected && orbitChannels.length > 0 && <OrbitChannels state={state} capture={receiver.capture}
       pending={pending} configure={receiver.setOrbitChannels} manage={state.channels == null || state.additional_channels?.length > 0} />}

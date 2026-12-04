@@ -1,0 +1,18 @@
+.ramses-device-map { margin-top: 16px; padding-top: 12px; border-top: 1px solid #35454a; color: #a7babd; font-size: .82rem; }
+.ramses-device-map h3, .ramses-device-map h4 { margin: 0; color: #ecf4f3; }
+.ramses-map-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 5px 12px; }
+.ramses-map-era { margin: 4px 0 10px; font-size: .76rem; }
+.ramses-message-types { list-style: none; padding: 0; margin: 0; }
+.ramses-device-select { display: grid; gap: 4px; margin-top: 10px; }
+.ramses-device-select select { width: 100%; min-width: 0; }
+.ramses-map-devices, .ramses-map-links { padding: 0; margin: 8px 0 12px; list-style: none; max-height: 200px; overflow: auto; }
+.ramses-map-devices li, .ramses-map-links li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 4px 0; }
+.ramses-map-devices li + li, .ramses-map-links li + li { border-top: 1px solid #29393d; }
+.ramses-map-devices li > :last-child, .ramses-map-links li > :nth-child(2) { margin-inline-start: auto; }
+.ramses-map-links li time { display: block; width: 100%; font-size: .76rem; }
+.ramses-device-map li button { padding: 2px 5px; font-variant-numeric: tabular-nums; color: #9be6d6; }
+.ramses-timeline { margin: 8px 0 12px; }
+.ramses-timeline-bars { display: grid; gap: 1px; height: 32px; }
+.ramses-timeline-bars > span { display: flex; align-items: end; background: #25353a; }
+.ramses-timeline-bars > span > span { width: 100%; background: #66dec5; }
+.ramses-timeline-labels { display: flex; justify-content: space-between; margin-top: 3px; font-variant-numeric: tabular-nums; }

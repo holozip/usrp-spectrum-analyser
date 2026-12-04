@@ -74,3 +74,20 @@ test('2 kbit/s FSK reports show explicitly labeled estimates', () => {
   assert.match(packet.summary, /Checksum verified/);
   assert.doesNotMatch(reply.summary, /Estimated/);
 });
+
+test('Honeywell RAMSES output identifies both devices and marks opaque payloads', () => {
+  const packet = {
+    id: 1, received_at: '2026-01-02T18:10:00Z', frequency_hz: 868301000, mode: 'ramses',
+    opcode: '0008', message_name: 'Relay demand', verb: 'I', fcs_kind: 'checksum',
+    source: '31:012345', destination: '08:023456', payload_opaque: true,
+  };
+  const [record, zero, unrecognized] = burstFskRecords([
+    {...packet, packet_counter: 0xE0}, {...packet, id: 2, packet_counter: 0}, {...packet, id: 3},
+  ]);
+  assert.equal(record.facet, 'Honeywell RAMSES');
+  assert.equal(record.title, 'Relay demand · 0008');
+  assert.match(record.summary, /31:012345 → 08:023456.*Counter 0xE0.*Opaque payload.*Checksum verified/);
+  assert.equal(zero.packetCounter, '0x00');
+  assert.doesNotMatch(unrecognized.summary, /Counter/);
+  assert.match(record.search, /honeywell ramses/);
+});

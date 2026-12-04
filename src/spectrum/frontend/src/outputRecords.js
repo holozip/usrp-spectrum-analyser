@@ -92,9 +92,24 @@ export function telemetryRecords(packets, receiverId) {
 
 export function burstFskRecords(packets, receiverId) {
   return (packets ?? []).map(packet => {
+    const frequency = frequencyMhz(packet.frequency_hz, 3);
+    const integrity = packet.fcs_kind === 'checksum' ? 'Checksum verified' : 'CRC verified';
+    if (packet.mode === 'ramses') {
+      const protocol = 'Honeywell RAMSES';
+      const route = [packet.source, packet.destination].filter(Boolean).join(' → ');
+      const packetCounter = Number.isInteger(packet.packet_counter)
+        ? `0x${packet.packet_counter.toString(16).toUpperCase().padStart(2, '0')}` : null;
+      return record('burst_fsk', packet, receiverId, packet.received_at, {
+        title: `${packet.message_name} · ${packet.opcode}`,
+        summary: [frequency, route, packet.verb, packetCounter && `Counter ${packetCounter}`,
+          packet.device_model, packet.payload_opaque && 'Opaque payload', integrity]
+          .filter(Boolean).join(' · '),
+        frequency, facet: protocol, packetCounter,
+      }, [protocol, packet.verb_name, packet.raw_hex, packet.source, packet.destination,
+        JSON.stringify(packet.decoded_payload)]);
+    }
     const zigbee = packet.mode === 'zigbee_100k';
     const protocol = zigbee ? 'GB Smart Energy Zigbee' : packet.mode === 'fsk_2000' ? '2DD4 FSK · 2 kbit/s' : '2DD4 FSK';
-    const integrity = packet.fcs_kind === 'checksum' ? 'Checksum verified' : 'CRC verified';
     const role = {report: 'Report', reply: 'Reply'}[packet.packet_role];
     const slot = packet.slot_byte ? `Slot ${packet.slot_byte}` : null;
     const estimatedTemperature = Number.isFinite(packet.estimated_temperature_c)
@@ -104,11 +119,11 @@ export function burstFskRecords(packets, receiverId) {
     const fskTitle = [role || '2DD4 frame', packet.prefix].filter(Boolean).join(' · ');
     return record('burst_fsk', packet, receiverId, packet.received_at, {
       title: zigbee ? (packet.pan ? `Zigbee PAN ${packet.pan}` : 'Zigbee frame') : fskTitle,
-      summary: [frequencyMhz(packet.frequency_hz, 3), slot,
+      summary: [frequency, slot,
         estimatedTemperature && `Estimated temperature ${estimatedTemperature}`,
         estimatedBatteryVoltage && `Estimated battery voltage ${estimatedBatteryVoltage}`, integrity,
         packet.spectral_inversion && 'Inverted IQ'].filter(Boolean).join(' · '),
-      frequency: frequencyMhz(packet.frequency_hz, 3), facet: protocol,
+      frequency, facet: protocol,
       estimatedTemperature, estimatedBatteryVoltage,
     }, [protocol, role, slot, packet.source, packet.destination, packet.nwk_originator, packet.raw_hex, packet.fcs, integrity]);
   });

@@ -26,6 +26,7 @@ ORBIT_DISSECTOR = Path(__file__).resolve().parents[3] / "scripts/orbit-ln.lua"
 CHANNEL_PATH = re.compile(r"/api/listen/channels/([1-9][0-9]{0,11})(?:/(audio|iq))?")
 DAB_STATION_PATH = re.compile(r"/api/listen(?:/channels/([1-9][0-9]{0,11}))?/dab-station")
 DAB_LOGO_PATH = re.compile(r"/api/listen(?:/channels/([1-9][0-9]{0,11}))?/dab-logo/([0-9a-f]{64})")
+RAMSES_DEVICES_PATH = re.compile(r"/api/listen(?:/channels/([1-9][0-9]{0,11}))?/ramses-devices")
 WATERFALL_AFTER = re.compile(r"waterfall_after=([0-9]{1,16})")
 
 
@@ -69,6 +70,15 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
             self.reply_json(200, self.receiver_state.listening.telemetry_log())
         elif self.path == "/api/listen/burst-fsk":
             self.reply_json(200, self.receiver_state.listening.burst_fsk_log())
+        elif match := RAMSES_DEVICES_PATH.fullmatch(path):
+            listening = self.receiver_state.listening
+            if match[1] is not None:
+                listening = listening.channel(int(match[1]))
+            activity = listening.ramses_map() if listening else None
+            if activity is None:
+                self.reply_json(404, {"error": "RAMSES channel is inactive"})
+            else:
+                self.reply_json(200, activity)
         elif self.path == "/api/listen/vhf-qpsk":
             self.reply_json(200, self.receiver_state.listening.vhf_qpsk_log())
         elif self.path in ("/api/listen/vhf-qpsk.pcapng", "/api/listen/vhf-qpsk.pcapng?live=1"):

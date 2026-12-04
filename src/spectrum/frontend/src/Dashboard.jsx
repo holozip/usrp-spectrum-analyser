@@ -413,7 +413,7 @@ export default function Dashboard() {
           <SidebarTabPanel id="channel" active={activeTab}>
             {channel.state && <ChannelPanel receiver={channel} start={startChannel} stop={() => stopListening()}
               changeExtra={changeExtraChannel} closeTab={closeChannelTab} openOrbitPeer={openOrbitPeer} close={closeSidebar}
-              band={band} demo={latest.demo} playback={bandPlayback}
+              band={band} demo={latest.demo} playback={bandPlayback} visible={activeTab === 'channel'}
               openOutput={openOutput} confirmSetting={confirmSetting} />}
           </SidebarTabPanel>
           <SidebarTabPanel id="bookmarks" active={activeTab}>

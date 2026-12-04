@@ -16,15 +16,17 @@ from .demodulation import (
 from .demodulators.acars import AcarsDecoder
 from .demodulators.dab import DabReceiver, available as dab_available
 from .demodulators.modes import (
-    BURST_FSK_MODES, DAB_FILTER, DAB_IQ_RATE, LEGACY_IQ_PRESETS, channel_filter_preset, iq_output_rate,
+    BURST_FSK_MODES, DAB_FILTER, DAB_IQ_RATE, LEGACY_IQ_PRESETS, RAMSES_MODE, channel_filter_preset, iq_output_rate,
 )
 from .demodulators.orbit.mac import orbit_mac_role, orbit_peer
 from .demodulators.orbit.receiver import OrbitReceiver
 from .demodulators.pager import PAGING_SETUP, PagingDecoder
 from .demodulators.rds.groups import RdsStation
+from .demodulators.ramses import RamsesDecoder
 from .demodulators.subghz import BurstFskDecoder
 from .demodulators.telemetry import TelemetryDecoder
 from .orbit_recording import OrbitRecording
+from .ramses_activity import RamsesActivity
 from .sweep_plan import HIGH, LOW
 
 
@@ -199,6 +201,7 @@ class Listening:
         self.telemetry_revision = 0
         self.burst_fsk_messages = deque(maxlen=BURST_FSK_LOG_LIMIT)
         self.burst_fsk_revision = 0
+        self.ramses_activity = None
         self.vhf_qpsk_messages = deque(maxlen=VHF_QPSK_LOG_LIMIT)
         self.vhf_qpsk_revision = 0
         self.orbit_generation = 0
@@ -384,6 +387,10 @@ class Listening:
         with self.condition:
             return {"messages": list(reversed(self.burst_fsk_messages))}
 
+    def ramses_map(self):
+        with self.condition:
+            return self.ramses_activity.snapshot(datetime.now(timezone.utc)) if self.ramses_activity else None
+
     def vhf_qpsk_log(self):
         with self.condition:
             return {"messages": list(reversed(self.vhf_qpsk_messages))}
@@ -483,6 +490,13 @@ class Listening:
         if self.request and self.request.mode == AIRBAND_MODE and (not request or request.mode != AIRBAND_MODE):
             self.band_monitor.configure(None)
         self.request = request
+        if request and request.mode == RAMSES_MODE:
+            if (self.ramses_activity is None or
+                    (self.ramses_activity.frequency, self.ramses_activity.bandwidth) != (request.frequency_hz, request.filter_hz)):
+                self.ramses_activity = RamsesActivity(request.frequency_hz, request.filter_hz,
+                                                      datetime.now(timezone.utc).isoformat(timespec="milliseconds"))
+        else:
+            self.ramses_activity = None
         self.dab_station = None
         self.additional_channels = additional_channels
         if (request and request.mode == "vhf_qpsk") or any(
@@ -592,11 +606,15 @@ class Listening:
                 elif self.request and self.request.mode in BURST_FSK_MODES:
                     for frame in burst_fsk:
                         owner.burst_fsk_revision += 1
-                        owner.burst_fsk_messages.append({
+                        received = datetime.now(timezone.utc)
+                        packet = {
                             **frame, "id": owner.burst_fsk_revision, "mode": self.request.mode,
                             "frequency_hz": self.request.frequency_hz,
-                            "received_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
-                        })
+                            "received_at": received.isoformat(timespec="milliseconds"),
+                        }
+                        owner.burst_fsk_messages.append(packet)
+                        if self.ramses_activity is not None:
+                            self.ramses_activity.observe(packet, received)
                 elif self.request and self.request.mode == "vhf_qpsk":
                     for frame in vhf_qpsk:
                         owner.vhf_qpsk_revision += 1
@@ -850,7 +868,10 @@ class ChannelWorker:
                                                      rds_station=self.listening.read_rds_station(revision, epoch))
                         acars = AcarsDecoder(AUDIO_RATE) if request.mode == "acars" else None
                         telemetry = TelemetryDecoder() if request.mode == "telemetry" else None
-                        burst_fsk = BurstFskDecoder(request.mode) if request.mode in BURST_FSK_MODES else None
+                        if request.mode == RAMSES_MODE:
+                            burst_fsk = RamsesDecoder()
+                        else:
+                            burst_fsk = BurstFskDecoder(request.mode) if request.mode in BURST_FSK_MODES else None
                         if request.mode == "pager":
                             pager = PagingDecoder(self.listening.paging_binary)
                         if request.mode == "dab":

@@ -7,7 +7,7 @@ from functools import lru_cache
 import numpy as np
 
 from .dsp import signal
-from .modes import BURST_FSK_MODES, FSK_2000_MODE, SLOW_FSK_MODE, WIDE_IQ_RATE, ZIGBEE_MODE
+from .modes import FSK_2000_MODE, SLOW_FSK_MODE, WIDE_IQ_RATE, ZIGBEE_MODE
 
 RATE = WIDE_IQ_RATE
 BIT_REVERSE = bytes(int(f"{byte:08b}"[::-1], 2) for byte in range(256))
@@ -158,7 +158,7 @@ class BurstFskDecoder:
     """Find bursts in 480 kS/s channel IQ and return checksum-verified frames."""
 
     def __init__(self, mode):
-        if mode not in BURST_FSK_MODES:
+        if mode not in (ZIGBEE_MODE, SLOW_FSK_MODE, FSK_2000_MODE):
             raise ValueError(f"Unsupported burst FSK mode: {mode}")
         self.mode = mode
         self.zigbee = mode == ZIGBEE_MODE
