@@ -5,9 +5,10 @@ import unittest
 
 import numpy as np
 
+from src.spectrum.backend.demodulators.channel import ChannelDemodulator
 from src.spectrum.backend.demodulators.dsp import signal
 from src.spectrum.backend.demodulators.modes import SLOW_FSK_MODE, ZIGBEE_MODE
-from src.spectrum.backend.demodulators.subghz import RATE, crc16_8005, decode_slow_fsk, decode_zigbee
+from src.spectrum.backend.demodulators.subghz import BurstFskDecoder, RATE, crc16_8005, decode_slow_fsk, decode_zigbee
 from src.spectrum.backend.listening import ChannelTap, IQCapture, Listening, bookmark_tune
 
 ZIGBEE_AIR = bytes.fromhex(
@@ -23,6 +24,10 @@ WINDOW = (CENTER - RATE / 2, CENTER + RATE / 2)
 
 def corrupt(frame):
     return frame[:-1] + bytes([frame[-1] ^ 1])
+
+
+def with_crc(data):
+    return data + crc16_8005(data).to_bytes(2, "big")
 
 
 def burst(frame, tune, inverted=False):
@@ -47,8 +52,12 @@ class BurstFskTests(unittest.TestCase):
         self.assertEqual(crc16_8005(b"123456789"), 0xFEE8)
         slow = decode_slow_fsk(SLOW_FRAME)
         self.assertEqual((slow["fcs"], slow["prefix"]), ("EC0E", "1234"))
+        self.assertEqual(slow["payload_bytes"], 13)
+        self.assertEqual(decode_slow_fsk(with_crc(b"\x01\xAB"))["prefix"], "AB")
+        self.assertEqual(decode_slow_fsk(with_crc(b"\0"))["prefix"], "")
         self.assertIsNone(decode_slow_fsk(corrupt(SLOW_FRAME)))
         self.assertIsNone(decode_slow_fsk(SLOW_FRAME[:-1]))
+        self.assertIsNone(decode_slow_fsk(with_crc(b"\x0c" + SLOW_FRAME[1:-2])))
 
         zigbee = decode_zigbee(0x1832, ZIGBEE_AIR)
         self.assertEqual((zigbee["fcs"], zigbee["pan"], zigbee["nwk_originator"]),
@@ -56,6 +65,23 @@ class BurstFskTests(unittest.TestCase):
         self.assertIsNone(decode_zigbee(0x1832, corrupt(ZIGBEE_AIR)))
         self.assertIsNone(decode_zigbee(0x1833, ZIGBEE_AIR))
         self.assertIsNone(decode_zigbee(0x1032, ZIGBEE_AIR))
+
+    def test_slow_fsk_annotates_observed_report_and_reply_layouts(self):
+        cases = (
+            ("0D 98 1C 04 42 BF 6D BF 8F 57 C3 F6 41 01 85 43",
+             ("report", "04", "42 BF 6D BF 8F 57 C3 F6", "41", "01")),
+            ("0D 49 ED 07 0B 3C DC 8A 5D 92 04 69 41 15 BB 9C",
+             ("reply", "07", "0B 3C DC 8A 5D 92 04 69", "41", "15")),
+            ("0C 02 4F 07 00 6E F0 CE 13 98 31 71 02 3E 18",
+             ("reply", "07", "00 6E F0 CE 13 98 31 71", "02", None)),
+        )
+        for frame, expected in cases:
+            with self.subTest(frame=frame):
+                record = decode_slow_fsk(bytes.fromhex(frame))
+                self.assertEqual(tuple(record.get(key) for key in
+                                       ("packet_role", "message_type", "body_hex", "slot_byte", "extension_byte")),
+                                 expected)
+        self.assertNotIn("packet_role", decode_slow_fsk(SLOW_FRAME))
 
     @unittest.skipIf(signal is None, "Channel DSP requires SciPy")
     def test_bookmark_modes_decode_across_worker_blocks(self):
@@ -97,3 +123,46 @@ class BurstFskTests(unittest.TestCase):
              (SLOW_FSK_MODE, SLOW_TUNE.frequency_hz, False, "EC0E")],
         )
         self.assertTrue(all(p["fcs_ok"] for p in packets))
+
+    @unittest.skipIf(signal is None, "Channel DSP requires SciPy")
+    def test_slow_fsk_variable_lengths_survive_stream_chunking(self):
+        shorter = with_crc(b"\x0c" + SLOW_FRAME[1:13])
+        empty = with_crc(b"\x00")
+        one_byte = with_crc(b"\x01\xAB")
+        longer = with_crc(bytes([255]) + bytes(range(255)))
+        silence = np.zeros(round(RATE * .014))
+        iq = np.concatenate((silence, burst(shorter, SLOW_TUNE), silence,
+                             burst(empty, SLOW_TUNE), np.zeros(RATE // 1000),
+                             burst(one_byte, SLOW_TUNE), silence,
+                             burst(longer, SLOW_TUNE, inverted=True), silence))
+        rng = np.random.default_rng(23)
+        iq += .001 * (rng.normal(size=iq.size) + 1j * rng.normal(size=iq.size))
+        dsp = ChannelDemodulator(RATE, SLOW_TUNE.frequency_hz - CENTER, SLOW_TUNE.mode, SLOW_TUNE.filter_hz, 50)
+        decoder = BurstFskDecoder(SLOW_TUNE.mode)
+        packets = []
+        for start in range(0, len(iq), 8_173):
+            packets.extend(decoder.process(dsp.process(iq[start:start + 8_173])[0]))
+        self.assertEqual([(p["payload_bytes"], p["spectral_inversion"]) for p in packets],
+                         [(12, False), (0, False), (1, False), (255, True)])
+        self.assertEqual([bytes.fromhex(p["raw_hex"]) for p in packets], [shorter, empty, one_byte, longer])
+
+    @unittest.skipIf(signal is None, "Channel DSP requires SciPy")
+    def test_slow_fsk_recovers_a_weak_off_center_frame(self):
+        silence = np.zeros(round(RATE * .028))
+        iq = np.concatenate((silence, burst(SLOW_FRAME, SLOW_TUNE), silence))
+        target_offset = 18_000
+        original_offset = SLOW_TUNE.frequency_hz - CENTER
+        time_axis = np.arange(len(iq)) / RATE
+        iq *= np.exp(2j * np.pi * (target_offset - original_offset) * time_axis)
+        rng = np.random.default_rng(2)
+        iq += .036 * (rng.standard_normal(len(iq)) + 1j * rng.standard_normal(len(iq)))
+        band = signal.butter(5, 75_000, fs=RATE, output="sos")
+        iq = signal.sosfiltfilt(band, iq).astype(np.complex64)
+
+        decoder = BurstFskDecoder(SLOW_FSK_MODE)
+        step = RATE // 50
+        packets = []
+        for start in range(0, len(iq), step):
+            packets.extend(decoder.process(iq[start:start + step]))
+        packets.extend(decoder.finish())
+        self.assertEqual([bytes.fromhex(packet["raw_hex"]) for packet in packets], [SLOW_FRAME])

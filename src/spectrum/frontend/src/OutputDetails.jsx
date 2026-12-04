@@ -94,6 +94,9 @@ export function OutputDetails({item, playback, retained}) {
     {item.type === 'burst_fsk' && <>
       <Fields fields={[
         ['Sync word', item.source.sync], ['FCS', item.source.fcs], ['PHY header', item.source.phr],
+        ['Payload bytes', item.source.payload_bytes],
+        ['Message type', item.source.message_type], ['Slot byte', item.source.slot_byte],
+        ['Body bytes', item.source.body_hex], ['Extension byte', item.source.extension_byte],
         ['MAC source', item.source.source], ['MAC destination', item.source.destination],
         ['NWK originator', item.source.nwk_originator], ['NWK radius', item.source.nwk_radius],
         ['NWK security', item.source.nwk_secured ? 'Secured' : null],

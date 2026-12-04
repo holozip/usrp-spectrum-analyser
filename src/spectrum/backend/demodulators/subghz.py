@@ -15,7 +15,9 @@ ZIGBEE_SYNC = b"1001000001001110"
 SLOW_FSK_SYNC = b"0010110111010100"
 FLIP_BITS = bytes.maketrans(b"01", b"10")
 MAX_ZIGBEE_PSDU = 0x7FF
-SLOW_FSK_FRAME_BYTES = 16
+SLOW_FSK_OVERHEAD_BYTES = 3  # One length byte and the two-byte CRC.
+MAX_SLOW_FSK_FRAME_BYTES = 0xFF + SLOW_FSK_OVERHEAD_BYTES
+SLOW_FSK_PACKET_ROLES = {0x04: "report", 0x07: "reply", 0x08: "report"}
 
 
 @lru_cache(maxsize=1)
@@ -79,16 +81,27 @@ def decode_zigbee(phr, psdu):
 
 
 def decode_slow_fsk(frame):
-    """Check the fixed layout observed after the 2DD4 sync word."""
-    if len(frame) != SLOW_FSK_FRAME_BYTES or frame[0] != 0x0D:
+    """Check the length and CRC of an observed 2DD4 frame."""
+    if len(frame) < SLOW_FSK_OVERHEAD_BYTES or len(frame) != frame[0] + SLOW_FSK_OVERHEAD_BYTES:
         return None
     fcs = int.from_bytes(frame[-2:], "big")
     if crc16_8005(frame[:-2]) != fcs:
         return None
-    return {
+    payload = frame[1:-2]
+    record = {
         "sync": "2DD4", "fcs": f"{fcs:04X}", "fcs_ok": True, "raw_hex": _hex(frame),
-        "payload_hex": _hex(frame[1:-2]), "prefix": frame[1:3].hex().upper(),
+        "payload_bytes": len(payload), "payload_hex": _hex(payload), "prefix": payload[:2].hex().upper(),
     }
+    # Annotate the observed report/reply layout while accepting other CRC-valid frames.
+    if len(payload) in (0x0C, 0x0D):
+        message_type = payload[2]
+        role = SLOW_FSK_PACKET_ROLES.get(message_type)
+        if role is not None and (len(payload) == 0x0D or role == "reply"):
+            record.update(packet_role=role, message_type=f"{message_type:02X}",
+                          body_hex=_hex(payload[3:11]), slot_byte=f"{payload[11]:02X}")
+            if len(payload) == 0x0D:
+                record["extension_byte"] = f"{payload[12]:02X}"
+    return record
 
 
 def _slice_frame(bits, begin, zigbee):
@@ -102,7 +115,9 @@ def _slice_frame(bits, begin, zigbee):
         start += 16
         length = phr & MAX_ZIGBEE_PSDU
     else:
-        length = SLOW_FSK_FRAME_BYTES
+        if len(bits) < start + 8:
+            return None
+        length = int(bits[start:start + 8], 2) + SLOW_FSK_OVERHEAD_BYTES
     end = start + 8 * length
     if end > len(bits) or length == 0:
         return None
@@ -127,9 +142,10 @@ class BurstFskDecoder:
         self.remainder = np.empty(0, dtype=np.complex64)
         self.quiet = 0
         self.floor = None
-        self.max_windows = int(0.19 * RATE / self.window)
-        self.min_windows = int((0.001 if self.zigbee else 0.035) * RATE / self.window)
-        bandwidths = (68_000, 97_000, 53_500, 110_000) if self.zigbee else (62_000,)
+        # A full 255-byte slow FSK payload takes 430 ms before sync and preamble.
+        self.max_windows = int((0.19 if self.zigbee else 0.50) * RATE / self.window)
+        self.min_windows = int((0.001 if self.zigbee else 0.021) * RATE / self.window)
+        bandwidths = (68_000, 97_000, 53_500, 110_000) if self.zigbee else (62_000, 74_000, 55_000)
         self.channel_filters = [signal.butter(5, width, fs=RATE, output="sos") for width in bandwidths]
         self.phase_filter = signal.butter(3, 8_160, fs=RATE, output="sos") if not self.zigbee else None
         width = round((44 if self.zigbee else 65) * self.period)
@@ -162,8 +178,13 @@ class BurstFskDecoder:
         phasor = np.dot(trace - offset, self.preamble[::-1])
         anchor = (-np.angle(phasor) * period / np.pi) % period
         start = max(period, candidate - round(30 * period))
-        stop = min(len(frequency) - period, candidate + width + round(
-            (40 + (MAX_ZIGBEE_PSDU if self.zigbee else SLOW_FSK_FRAME_BYTES) * 8) * period))
+        sync_search = 96 if self.zigbee else 135
+        max_bytes = MAX_ZIGBEE_PSDU if self.zigbee else MAX_SLOW_FSK_FRAME_BYTES
+        header_bits = 32 if self.zigbee else 16
+        # A correlation peak can occur early in the preamble. Allow a complete
+        # frame even when the sync word is near the end of its search range.
+        stop = min(len(frequency) - period, candidate + round(
+            (sync_search + header_bits + max_bytes * 8 + 1) * period))
         times = np.arange(start, stop, period)
         if len(times) < 48:
             return None
@@ -187,7 +208,7 @@ class BurstFskDecoder:
                         # A valid word must follow the same alternating preamble
                         # that produced the detection, never a later payload.
                         begin = bits.find(self.sync, preamble_bits, round((candidate - start) / period)
-                                          + (96 if self.zigbee else 135))
+                                          + sync_search)
                         if begin < 0:
                             continue
                         preamble = bits[begin - preamble_bits:begin]
@@ -209,12 +230,21 @@ class BurstFskDecoder:
                 frequency = signal.sosfiltfilt(self.phase_filter, frequency)
             if index == 0:
                 candidates = self._preambles(frequency)
+            retry = []
             for candidate in candidates:
-                if any(abs(sync - candidate) < self.period * (76 if self.zigbee else 99) for sync, _ in found):
+                if any(0 <= sync - candidate < self.period * (76 if self.zigbee else 135) for sync, _ in found):
                     continue
                 result = self._extract(phase, frequency, candidate)
-                if result is not None and all(abs(result[0] - sync) > self.period * 5 for sync, _ in found):
+                if result is None:
+                    retry.append(candidate)
+                elif all(abs(result[0] - sync) > self.period * 5 for sync, _ in found):
                     found.append(result)
+            if not self.zigbee:
+                # Reuse the detected preambles. A wider passband can recover
+                # an outer tone, while a narrower one can reject interference.
+                if not retry:
+                    break
+                candidates = retry
         return [packet for _, packet in sorted(found)]
 
     def process(self, samples):

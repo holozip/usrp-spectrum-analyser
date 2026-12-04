@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {pagerRecords} from '../src/outputRecords.js';
+import {burstFskRecords, pagerRecords} from '../src/outputRecords.js';
 
 const page = {id: 1, received_at: '2026-11-29T21:00:48Z', frequency_hz: 153350000,
   address: 12344, protocol: 'POCSAG', baud: 2400, kind: 'numeric', function: 0};
@@ -46,4 +46,16 @@ test('pager output omits alternate text for ordinary numbers and implausible rei
   ];
   const records = pagerRecords(variants.map((variant, id) => ({...page, id, ...variant})));
   assert.deepEqual(records.map(record => record.alternate), variants.map(() => null));
+});
+
+test('burst FSK output can filter by report or reply and the full slot byte', () => {
+  const packet = {id: 1, received_at: '2026-12-04T18:00:00Z', frequency_hz: 868050000,
+    mode: 'fsk_4800', prefix: '49ED'};
+  const [reply, generic] = burstFskRecords([
+    {...packet, packet_role: 'reply', slot_byte: '41'}, {...packet, id: 2},
+  ]);
+  assert.equal(reply.title, 'Reply · 49ED');
+  assert.match(reply.summary, /Slot 41/);
+  assert.match(reply.search, /reply.*slot 41/);
+  assert.equal(generic.title, '2DD4 frame · 49ED');
 });

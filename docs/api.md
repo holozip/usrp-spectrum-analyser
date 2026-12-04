@@ -259,10 +259,18 @@ from the primary channel and any independently added channels.
   with the FCS. The receiver exposes unencrypted header fields and leaves
   encrypted network payloads as bytes.
 - `fsk_4800` uses a 120 kHz default filter (100–160 kHz). It recognizes the
-  captured 4.8 kbit/s frames with sync `2DD4`, length byte `0D`, 13 payload
-  bytes and a big-endian CRC-16 using polynomial `8005` with zero
-  initialization and final XOR. It reports the two-byte payload prefix and
-  the full frame after sync. The prefix is an observed field.
+  captured 4.8 kbit/s frames with sync `2DD4`, one payload-length byte,
+  that many payload bytes, and a big-endian CRC-16 using polynomial `8005`
+  with zero initialization and final XOR. The CRC covers the length and
+  payload. The capture contains lengths `0C` and `0D`. Records include
+  `payload_bytes`, `payload_hex`, the first two payload bytes when present
+  as `prefix`, and the full frame after sync as `raw_hex`.
+  The observed report/reply layout also exposes `packet_role`
+  (`report` for type `04` or `08`, `reply` for type `07`),
+  `message_type`, the eight bytes as `body_hex`, and the full `slot_byte`.
+  The `0D` layout also has an `extension_byte`. These fields are annotations
+  for the observed layouts. Other CRC-valid lengths and types remain available
+  as raw frames.
 
 Both modes require a valid CRC before logging. The records include `mode`,
 `frequency_hz`, `carrier_offset_hz`, `spectral_inversion`, `received_at`,
