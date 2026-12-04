@@ -50,7 +50,7 @@ test('HTTP-created bookmarks support UI edits, channel creation, external recall
     await expect(page.locator('#plot')).toHaveAttribute('aria-label', /100.0000 MHz to 102.0000 MHz/);
     await page.getByRole('button', {name: 'Bookmarks', exact: true}).click();
     const panel = page.getByRole('complementary', {name: 'Spectrum bookmarks'});
-    await expect(panel.getByRole('heading', {name: bookmark.title, exact: true})).toBeVisible();
+    await expect(panel.getByRole('rowheader', {name: bookmark.title, exact: true})).toBeVisible();
      await panel.getByRole('button', {name: 'Edit ' + bookmark.title, exact: true}).click();
      await expect(panel.getByLabel('Bandwidth (kHz)')).toHaveValue('150');
      await expect(panel.getByLabel('Tag', {exact: true})).toHaveValue('Demo');
@@ -59,11 +59,14 @@ test('HTTP-created bookmarks support UI edits, channel creation, external recall
      await panel.getByLabel('Notes', {exact: true}).fill('Edited by the browser, stored on the server');
      await page.screenshot({path: 'test-results/bookmark-selection.png', fullPage: true});
     await panel.getByRole('button', {name: 'Save bookmark'}).click();
+    const details = panel.getByRole('button', {name: 'Notes and details for ' + bookmark.title, exact: true});
+    await details.click();
     await expect(panel.getByText('Edited by the browser, stored on the server', {exact: true})).toBeVisible();
      expect((await (await request.get(path)).json()).notes).toBe('Edited by the browser, stored on the server');
      expect(await (await request.get(path)).json()).toMatchObject({bandwidth_hz: 200e3, tag: 'Confirmed demo'});
     await page.reload();
     await page.getByRole('button', {name: 'Bookmarks', exact: true}).click();
+     await details.click();
      await expect(panel.getByText('Edited by the browser, stored on the server', {exact: true})).toBeVisible();
     const listen = async () => (await (await request.get('/api/listen')).json());
     await expect.poll(async () => (await listen()).capture?.focus).toEqual([100e6, 102e6]);
@@ -109,7 +112,7 @@ test('HTTP-created bookmarks support UI edits, channel creation, external recall
     await page.getByRole('button', {name: 'Bookmarks', exact: true}).click();
     expect((await request.delete(path)).status()).toBe(200);
     ownedIds.delete(bookmark.id);
-    await expect(panel.getByRole('heading', {name: bookmark.title, exact: true})).toHaveCount(0);
+    await expect(panel.getByRole('rowheader', {name: bookmark.title, exact: true})).toHaveCount(0);
 });
 
 test('bookmark controls and plot flags fit on desktop and phone', async ({page, request}) => {
@@ -128,21 +131,27 @@ test('bookmark controls and plot flags fit on desktop and phone', async ({page, 
   await page.getByRole('button', {name: 'Bookmarks', exact: true}).click();
   await expect(page.locator('.bookmark-flag')).toHaveCount(3);
   const panel = page.getByRole('complementary', {name: 'Spectrum bookmarks'});
-  const list = panel.getByRole('list', {name: 'Saved signal bookmarks'});
-  await expect(list.getByRole('listitem')).toHaveCount(3);
+  const table = panel.getByRole('table', {name: 'Saved signal bookmarks'});
+  await expect(table.getByRole('row')).toHaveCount(4);
   await expectAlignedFlags(page);
   const expectControlsInPanel = async () => {
     await expect.poll(() => panel.evaluate(element => {
       const left = element.getBoundingClientRect().left + element.clientLeft;
       const right = left + element.clientWidth;
-      const buttons = [...element.querySelectorAll('li button')];
+      const buttons = [...element.querySelectorAll('tbody button')];
       return element.scrollWidth === element.clientWidth && buttons.every(button => {
         const bounds = button.getBoundingClientRect();
         return bounds.left >= left && bounds.right <= right;
       });
     })).toBe(true);
   };
+  const expectCompactRows = async () => {
+    const heights = await table.locator('.bookmark-row').evaluateAll(rows => rows.map(row => row.getBoundingClientRect().height));
+    expect(heights).toHaveLength(3);
+    expect(Math.max(...heights)).toBeLessThanOrEqual(34);
+  };
   await expectControlsInPanel();
+  await expectCompactRows();
   await page.screenshot({path: 'test-results/bookmarks-desktop.png', fullPage: true});
   await page.setViewportSize({width: 390, height: 844});
   await expectAlignedFlags(page);
@@ -160,12 +169,18 @@ test('bookmark controls and plot flags fit on desktop and phone', async ({page, 
   }
   await page.setViewportSize({width: 320, height: 700});
   await expectControlsInPanel();
+  await expectCompactRows();
   expect(await panel.evaluate(element => element.scrollHeight === element.clientHeight)).toBe(true);
-  await list.getByRole('button', {name: '+ Channel from ' + longTitle, exact: true}).click({trial: true});
-  await list.getByRole('button', {name: 'Delete ' + longTitle, exact: true}).click();
+  const details = table.getByRole('button', {name: 'Notes and details for ' + longTitle, exact: true});
+  await details.click();
+  await expect(table.getByText('Demo'.repeat(16), {exact: true})).toBeVisible();
   await expectControlsInPanel();
-  await list.getByRole('button', {name: 'Keep bookmark', exact: true}).click();
-  await list.getByRole('button', {name: '+ Channel from ' + longTitle, exact: true}).click();
+  await details.click();
+  await table.getByRole('button', {name: '+ Channel from ' + longTitle, exact: true}).click({trial: true});
+  await table.getByRole('button', {name: 'Delete ' + longTitle, exact: true}).click();
+  await expectControlsInPanel();
+  await table.getByRole('button', {name: 'Keep bookmark', exact: true}).click();
+  await table.getByRole('button', {name: '+ Channel from ' + longTitle, exact: true}).click();
   const named = page.getByRole('tab', {name: longTitle + ' · 101.05 MHz', exact: true});
   await expect(named).toHaveAttribute('aria-selected', 'true');
   const close = page.getByRole('button', {name: 'Stop and close ' + longTitle + ' · 101.05 MHz', exact: true});

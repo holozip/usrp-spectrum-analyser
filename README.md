@@ -128,8 +128,8 @@ with the markers. Add a title, modulation, tag and notes, then save. Manual
 entry remains available in the **Bookmarks** panel; Escape cancels selection
 and restores ordinary chart gestures.
 
-Each bookmark shows its title, frequency, bandwidth, modulation and tag,
-with **+ Channel**, **Edit** and **Delete** actions.
+Each bookmark fits in one row with its title, frequency, and **+ Channel**, **Edit**
+and **Delete** actions. Expand the row to see its notes, bandwidth, modulation and tag.
 **+ Channel** starts the saved signal in its own tab or opens its existing tab.
 If the signal is outside the current capture, the receiver adjusts the view
 to include it and the running channels. A single bookmark flag on the plot

@@ -54,9 +54,69 @@ function BookmarkForm({fields, change, mutate, done}) {
   </form>;
 }
 
+function BookmarkIcon({path}) {
+  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d={path} /></svg>;
+}
+
+function BookmarkRow({bookmark, actions, edit, editingDisabled, confirmDelete, setConfirmDelete, removeBookmark}) {
+  const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
+  const frequency = frequencyLabel(bookmark.frequency_hz, true);
+  const bandwidth = bookmark.bandwidth_hz == null ? 'Unknown'
+    : (bookmark.bandwidth_hz / 1000).toLocaleString(undefined, {maximumFractionDigits: 3}) + ' kHz';
+
+  return <tbody>
+    <tr className="bookmark-row">
+      <td>
+        <button type="button" className="bookmark-icon-button bookmark-disclosure"
+          aria-label={'Notes and details for ' + bookmark.title} aria-expanded={expanded} aria-controls={detailsId}
+          title="Notes and details" onClick={() => setExpanded(!expanded)}>
+          <BookmarkIcon path="m9 6 6 6-6 6" />
+        </button>
+      </td>
+      <th scope="row" className="bookmark-name" title={bookmark.title}>{bookmark.title}</th>
+      <td className="bookmark-frequency">{frequency}</td>
+      <td>
+        <div className="bookmark-row-actions">
+          <button type="button" className="bookmark-icon-button bookmark-add-channel" title="Add channel"
+            disabled={actions.addChannelDisabled} aria-label={'+ Channel from ' + bookmark.title}
+            onClick={() => void actions.addChannel(bookmark)}><BookmarkIcon path="M12 5v14M5 12h14" /></button>
+          <button type="button" className="bookmark-icon-button" title="Edit bookmark"
+            disabled={editingDisabled} aria-label={'Edit ' + bookmark.title} onClick={() => edit(bookmark)}>
+            <BookmarkIcon path="m15 5 4 4M4 20l4.5-1 11-11a2.8 2.8 0 0 0-4-4l-11 11L4 20Z" />
+          </button>
+          <button type="button" className="bookmark-icon-button bookmark-delete-button" title="Delete bookmark"
+            disabled={editingDisabled} aria-label={'Delete ' + bookmark.title} onClick={() => setConfirmDelete(bookmark.id)}>
+            <BookmarkIcon path="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5" />
+          </button>
+        </div>
+      </td>
+    </tr>
+    <tr id={detailsId} className="bookmark-detail-row" hidden={!expanded}>
+      <td colSpan={4}>
+        <dl className="bookmark-details">
+          <div><dt>Bandwidth</dt><dd>{bandwidth}</dd></div>
+          <div><dt>Modulation</dt><dd>{bookmark.modulation || 'Unknown'}</dd></div>
+          <div><dt>Tag</dt><dd>{bookmark.tag || '—'}</dd></div>
+          {bookmark.notes && <div className="bookmark-notes"><dt>Notes</dt><dd>{bookmark.notes}</dd></div>}
+        </dl>
+      </td>
+    </tr>
+    {confirmDelete === bookmark.id && <tr><td colSpan={4} className="bookmark-delete-cell">
+      <div className="bookmark-delete" role="group" aria-label={'Confirm deletion of ' + bookmark.title}>
+        <p>Delete “{bookmark.title}”? This cannot be undone.</p>
+        <div className="bookmark-actions">
+          <button type="button" disabled={actions.busy} onClick={() => void removeBookmark(bookmark)}>Confirm delete</button>
+          <button type="button" disabled={actions.busy} onClick={() => setConfirmDelete(null)}>Keep bookmark</button>
+        </div>
+      </div>
+    </td></tr>}
+  </tbody>;
+}
+
 export function BookmarkPanel({store, close, actions, selectedIds, showAll, draft, changeDraft, edit, cancelDraft}) {
   const [confirmDelete, setConfirmDelete] = useState(null);
-  const {busy, error, addChannelDisabled} = actions;
+  const {busy, error} = actions;
   const heading = useRef(null);
   useEffect(() => {heading.current?.focus();}, [selectedIds]);
   const bookmarks = store.bookmarks.filter(bookmark => !selectedIds || selectedIds.includes(bookmark.id))
@@ -66,45 +126,24 @@ export function BookmarkPanel({store, close, actions, selectedIds, showAll, draf
     if (await actions.remove(bookmark)) setConfirmDelete(null);
   }
   return <SidebarPanel id="bookmarks-panel" label="Spectrum bookmarks" title="Bookmarks"
-    closeLabel="Close bookmarks" close={close} headingRef={heading}>
-    <button type="button" className="bookmark-add" disabled={draft?.saving} onClick={() => edit()}>Add bookmark</button>
+    closeLabel="Close bookmarks" close={close} headingRef={heading}
+    actions={<button type="button" disabled={draft?.saving} onClick={() => edit()}>Add bookmark</button>}>
     {store.error && <div><p className="input-error" role="alert">{store.error}</p><button type="button" onClick={store.retry}>Retry loading</button></div>}
     {error && <p className="input-error" role="alert">{error}</p>}
     {draft && <BookmarkForm key={draft.id ?? 'new'} fields={draft} change={changeDraft} mutate={store.mutate} done={cancelDraft} />}
     {selectedIds && <div className="bookmark-selection"><p>Selected plot group</p><button type="button" onClick={showAll}>Show all bookmarks</button></div>}
     {!store.loaded && !store.error && <p role="status">Loading bookmarks…</p>}
     {store.loaded && !bookmarks.length && <p>{selectedIds ? 'No bookmarks remain in this group.' : 'No bookmarks yet. Add the current view centre, or enter a frequency.'}</p>}
-    {bookmarks.length > 0 && <ul className="bookmark-list" role="list" aria-label="Saved signal bookmarks">
-      {bookmarks.map(bookmark => {
-        const frequency = frequencyLabel(bookmark.frequency_hz, true);
-        const bandwidth = bookmark.bandwidth_hz == null ? 'Unknown'
-          : (bookmark.bandwidth_hz / 1000).toLocaleString(undefined, {maximumFractionDigits: 3}) + ' kHz';
-        return <li key={bookmark.id} className="bookmark-item">
-          <div className="bookmark-item-heading">
-            <h3>{bookmark.title}</h3>
-            <span className="bookmark-frequency">{frequency}</span>
-          </div>
-          <dl className="bookmark-details">
-            <div><dt>Bandwidth</dt><dd>{bandwidth}</dd></div>
-            <div><dt>Modulation</dt><dd>{bookmark.modulation || 'Unknown'}</dd></div>
-            <div><dt>Tag</dt><dd>{bookmark.tag || '—'}</dd></div>
-          </dl>
-          <div className="bookmark-actions">
-            <button type="button" disabled={addChannelDisabled} aria-label={'+ Channel from ' + bookmark.title}
-              onClick={() => void actions.addChannel(bookmark)}>+ Channel</button>
-            <button type="button" disabled={busy || draft?.saving} onClick={() => edit(bookmark)} aria-label={'Edit ' + bookmark.title}>Edit</button>
-            <button type="button" disabled={busy || draft?.saving} onClick={() => setConfirmDelete(bookmark.id)} aria-label={'Delete ' + bookmark.title}>Delete</button>
-          </div>
-          {confirmDelete === bookmark.id && <div className="bookmark-delete" role="group" aria-label={'Confirm deletion of ' + bookmark.title}>
-            <p>Delete “{bookmark.title}”? This cannot be undone.</p>
-            <div className="bookmark-actions">
-              <button type="button" disabled={busy} onClick={() => void removeBookmark(bookmark)}>Confirm delete</button>
-              <button type="button" disabled={busy} onClick={() => setConfirmDelete(null)}>Keep bookmark</button>
-            </div>
-          </div>}
-          {bookmark.notes && <p className="bookmark-notes">{bookmark.notes}</p>}
-        </li>;
-      })}
-    </ul>}
+    {bookmarks.length > 0 && <table className="bookmark-table" aria-label="Saved signal bookmarks">
+      <thead><tr>
+        <th scope="col" className="bookmark-disclosure-column"><span className="visually-hidden">Details</span></th>
+        <th scope="col">Bookmark</th>
+        <th scope="col" className="bookmark-frequency-column">Frequency</th>
+        <th scope="col" className="bookmark-actions-column">Actions</th>
+      </tr></thead>
+      {bookmarks.map(bookmark => <BookmarkRow key={bookmark.id} bookmark={bookmark} actions={actions} edit={edit}
+        editingDisabled={busy || draft?.saving} confirmDelete={confirmDelete} setConfirmDelete={setConfirmDelete}
+        removeBookmark={removeBookmark} />)}
+    </table>}
   </SidebarPanel>;
 }
