@@ -4,7 +4,8 @@ import {BroadcastDetails} from './BroadcastDetails.jsx';
 import {createChannelAudio} from './channelAudio.js';
 import {DabDetails} from './DabDetails.jsx';
 import {
-  fitsCapture, isAudioMode, isIqMode, MODES, NEW_CHANNEL_TAB, PRIMARY_CHANNEL_TAB, settingsFromDraft, validSettings,
+  BURST_FSK_MODES, fitsCapture, isAudioMode, isIqMode, MODES, NEW_CHANNEL_TAB, PRIMARY_CHANNEL_TAB, settingsFromDraft,
+  validSettings,
 } from './channelSettings.js';
 import {OrbitChannels, OrbitCapture, OrbitPeer} from './OrbitChannel.jsx';
 import {SidebarPanel} from './SidebarPanel.jsx';
@@ -49,7 +50,8 @@ function ChannelForm({draft, edit, pending, active, canStart, tune, iqViewWidth,
     {!active && <button type="submit" disabled={pending || !canStart}>
       {submitLabel ?? (airband ? 'Start Air Band Monitor' : mode === 'acars' ? 'Start ACARS decoding' : mode === 'pager' ? 'Start pager decoding'
         : mode === 'telemetry' ? 'Start telemetry decoding' : mode === 'vhf_qpsk' ? 'Start Orbit LN decoding'
-          : mode === 'dab' ? 'Start DAB' : isIqMode(mode) ? 'Start IQ stream' : 'Listen')}
+          : BURST_FSK_MODES.includes(mode) ? 'Start burst decoding'
+            : mode === 'dab' ? 'Start DAB' : isIqMode(mode) ? 'Start IQ stream' : 'Listen')}
     </button>}
   </form>;
 }
@@ -158,7 +160,8 @@ function AddedChannelPanel({channel, receiver, band, playback, demo, change, ope
   const {capture, pending} = receiver;
   const status = channel.error || (!fitsCapture(tune, capture) ? 'Waiting for IQ capture'
     : channel.applied_revision !== channel.revision ? 'Starting…' : channel.squelched ? 'Squelched' : 'Running');
-  const output = {pager: 'pager', acars: 'acars', telemetry: 'telemetry'}[tune.mode];
+  const output = BURST_FSK_MODES.includes(tune.mode) ? 'burst_fsk'
+    : {pager: 'pager', acars: 'acars', telemetry: 'telemetry'}[tune.mode];
   const stereo = tune.mode === 'wfm_stereo';
   const dab = tune.mode === 'dab';
   const stop = () => void change(null, channel);
@@ -207,6 +210,7 @@ function PrimaryChannelPanel({receiver, start, stop, openOutput, band, playback,
   const acars = active && state.settings.mode === 'acars';
   const pager = active && state.settings.mode === 'pager';
   const telemetry = active && state.settings.mode === 'telemetry';
+  const burstFsk = active && BURST_FSK_MODES.includes(state.settings.mode);
   const orbit = active && state.settings.mode === 'vhf_qpsk';
   const dab = active && state.settings.mode === 'dab';
   const pagingUnavailable = draft.mode === 'pager' && !state?.paging_available;
@@ -219,7 +223,8 @@ function PrimaryChannelPanel({receiver, start, stop, openOutput, band, playback,
   const status = active && (!fitsCapture(state.settings, capture) ? 'Waiting for the selected channel in the IQ capture'
     : state.error ? 'Demodulation paused' : tuning ? 'Starting…' : iq ? 'Streaming IQ' : acars ? 'Decoding ACARS'
       : pager ? 'Decoding POCSAG / FLEX' : telemetry ? 'Decoding telemetry'
-        : orbit ? 'Decoding Orbit LN' : state.settings.mode === 'dab' ? 'DAB receiver running'
+        : burstFsk ? 'Decoding FSK bursts'
+          : orbit ? 'Decoding Orbit LN' : state.settings.mode === 'dab' ? 'DAB receiver running'
       : state.squelched ? 'Squelched' : audio || 'Audio paused');
   return <>
     <ChannelForm draft={draft} edit={edit} pending={pending} active={active}
@@ -250,7 +255,7 @@ function PrimaryChannelPanel({receiver, start, stop, openOutput, band, playback,
       </>}
       <button type="button" disabled={pending} onClick={stop}>
         {acars ? 'Stop ACARS decoding' : pager ? 'Stop pager decoding' : telemetry ? 'Stop telemetry decoding'
-          : orbit ? 'Stop Orbit LN decoding' : iq ? 'Stop IQ stream' : 'Stop listening'}
+          : burstFsk ? 'Stop burst decoding' : orbit ? 'Stop Orbit LN decoding' : iq ? 'Stop IQ stream' : 'Stop listening'}
       </button>
     </div>}
     {(acars || (!active && draft.mode === 'acars')) && <button className="open-receiver-output" type="button"
@@ -259,6 +264,8 @@ function PrimaryChannelPanel({receiver, start, stop, openOutput, band, playback,
       onClick={() => openOutput('pager')}>Open pager output</button>}
     {(telemetry || (!active && draft.mode === 'telemetry')) && <button className="open-receiver-output" type="button"
       onClick={() => openOutput('telemetry')}>Open telemetry output</button>}
+    {(burstFsk || (!active && BURST_FSK_MODES.includes(draft.mode))) &&
+      <button className="open-receiver-output" type="button" onClick={() => openOutput('burst_fsk')}>Open burst output</button>}
     {!error && !airActive && state.error && <p className="input-error" role="alert">{state.error}</p>}
   </>;
 }

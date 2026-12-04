@@ -167,6 +167,7 @@ outside the running capture.
 | GET | `/api/listen/acars` | Returns `{"messages": [...]}` with up to 100 VHF ACARS blocks, newest first. |
 | GET | `/api/listen/paging` | Returns `{"messages": [...]}` with up to 100 decoded pager messages, newest first. |
 | GET | `/api/listen/telemetry` | Returns `{"messages": [...]}` with up to 100 CRC-validated VHF telemetry packets, newest first. |
+| GET | `/api/listen/burst-fsk` | Returns `{"messages": [...]}` with up to 100 CRC-validated GB Smart Energy Zigbee and 2DD4 FSK frames, newest first. |
 | GET | `/api/listen/vhf-qpsk` | Returns `{"messages": [...]}` with up to 100 recovered VHF QPSK frames, newest first. |
 | POST | `/api/listen/orbit-peer` | Send the running Orbit channel's exact tune as `{"frequency_hz":154908200}`. Adds its observed peer or selects an existing Orbit channel covering it. Returns the listening state, `peer_channel_id` (`null` for the primary), and `survey_focus` covering both frequencies. Returns 409 if the peer is unknown or cannot fit the shared capture. |
 | GET | `/api/listen/vhf-qpsk.pcapng` | Download recent Orbit radio packets, recovered Ethernet and alternate-sync observations. Add `?live=1` to capture new records while Orbit LN decoding is active. |
@@ -175,7 +176,7 @@ outside the running capture.
 | GET | `/api/listen/orbit-ln.lua` | Download the Lua definitions for the Orbit radio and PHY interfaces. |
 
 `frequency_hz` is an integer in 70 MHz–6 GHz. It marks the carrier edge for
-`usb` and `lsb` and the filter centre for `nfm`, `wfm`, `wfm_stereo`, `am`, `acars`, `pager`, `telemetry`, `vhf_qpsk`, `iq` and `dab`.
+`usb` and `lsb` and the filter centre for `nfm`, `wfm`, `wfm_stereo`, `am`, `acars`, `pager`, `telemetry`, `zigbee_100k`, `fsk_4800`, `vhf_qpsk`, `iq` and `dab`.
 `filter_hz` is an optional integer. Defaults are 2,700 Hz for USB and LSB,
 12,500 Hz for NFM and Orbit LN, 200,000 Hz for WFM mono, 220,000 Hz for WFM Stereo, 10,000 Hz for AM and ACARS, 20,000 Hz for Pager and Telemetry, and 25,000 Hz for IQ.
 `iq` accepts filters from 1,000 to 56,000,000 Hz that fit the current continuous
@@ -248,6 +249,26 @@ Each packet contains `id`, UTC `received_at`, tuned `frequency_hz`, a 24-bit
 `transmitter_id`, the inferred 24-bit `pulse_count`, and the entire frame
 as space-separated `raw_hex`. `telemetry_revision` increments for each
 accepted packet. The log resets on receiver restart.
+
+The dashboard's **Burst FSK** output receives both of the following modes
+from the primary channel and any independently added channels.
+
+- `zigbee_100k` uses a 200 kHz default filter (160–240 kHz). It accepts the
+  captured GB Smart Energy 100 ksymbol/s uncoded frames with sync `904E`,
+  PN9 whitening and a two-byte FCS. `raw_hex` contains IEEE 802.15.4 MAC bytes
+  with the FCS. The receiver exposes unencrypted header fields and leaves
+  encrypted network payloads as bytes.
+- `fsk_4800` uses a 120 kHz default filter (100–160 kHz). It recognizes the
+  captured 4.8 kbit/s frames with sync `2DD4`, length byte `0D`, 13 payload
+  bytes and a big-endian CRC-16 using polynomial `8005` with zero
+  initialization and final XOR. It reports the two-byte payload prefix and
+  the full frame after sync. The prefix is an observed field.
+
+Both modes require a valid CRC before logging. The records include `mode`,
+`frequency_hz`, `carrier_offset_hz`, `spectral_inversion`, `received_at`,
+and `id`. A conjugated capture may be from an LO image. The listen state
+increments `burst_fsk_revision` for every accepted frame. The in-memory log
+survives channel changes and resets on receiver restart.
 
 VHF QPSK mode accepts 10 ksymbol/s bursts with the CML 4-QAM sync word
 `11D12212122E`, the observed pilot pattern, and the header code. GE MDS Orbit

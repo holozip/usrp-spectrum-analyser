@@ -11,6 +11,9 @@ DAB_FILTER = 1_640_000
 AIRBAND_RANGE = (117_975_000, 137_000_000)
 AIRBAND_SPACING = 25_000 / 3
 BROADCAST_FM_MODES = ("wfm", "wfm_stereo")
+ZIGBEE_MODE = "zigbee_100k"
+SLOW_FSK_MODE = "fsk_4800"
+BURST_FSK_MODES = (ZIGBEE_MODE, SLOW_FSK_MODE)
 CHANNEL_MODES = {
     "usb": {"default": 2_700, "min": 500, "max": 4_000},
     "lsb": {"default": 2_700, "min": 500, "max": 4_000},
@@ -18,6 +21,8 @@ CHANNEL_MODES = {
     "acars": {"default": 10_000, "min": 8_000, "max": 20_000},
     "pager": {"default": 20_000, "min": 10_000, "max": 25_000},
     "telemetry": {"default": 20_000, "min": 10_000, "max": 25_000},
+    ZIGBEE_MODE: {"default": 200_000, "min": 160_000, "max": 240_000},
+    SLOW_FSK_MODE: {"default": 120_000, "min": 100_000, "max": 160_000},
     "vhf_qpsk": {"default": 12_500, "min": 12_500, "max": 25_000},
     "iq": {"default": 25_000, "min": 1_000, "max": int(FIXED_TUNING_RATE)},
     "dab": {"default": DAB_FILTER, "min": DAB_FILTER, "max": DAB_FILTER},

@@ -91,6 +91,17 @@ export function OutputDetails({item, playback, retained}) {
     </>}
     {item.type === 'acars' && <AcarsDetails message={item.source} />}
     {item.type === 'telemetry' && <TelemetryPacketFields packet={item.source} />}
+    {item.type === 'burst_fsk' && <>
+      <Fields fields={[
+        ['Sync word', item.source.sync], ['FCS', item.source.fcs], ['PHY header', item.source.phr],
+        ['MAC source', item.source.source], ['MAC destination', item.source.destination],
+        ['NWK originator', item.source.nwk_originator], ['NWK radius', item.source.nwk_radius],
+        ['NWK security', item.source.nwk_secured ? 'Secured' : null],
+        ['Carrier offset', `${item.source.carrier_offset_hz.toLocaleString()} Hz`],
+      ]} />
+      <p className="output-verified">CRC verified{item.source.spectral_inversion && ' · Inverted IQ'}</p>
+      <details className="output-raw"><summary>Frame bytes</summary><pre>{item.source.raw_hex}</pre></details>
+    </>}
     {item.type === 'airband' && <AirbandDetails item={item} playback={playback} retained={retained} />}
   </div>;
 }

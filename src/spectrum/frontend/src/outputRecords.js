@@ -1,7 +1,9 @@
 import {assembleAcarsMessages} from './acarsMessages.js';
 import {telemetryTransmitterId} from './telemetryPackets.js';
 
-export const OUTPUT_TYPES = {all: 'All', pager: 'Pager', acars: 'ACARS', telemetry: 'Telemetry', airband: 'Airband'};
+export const OUTPUT_TYPES = {
+  all: 'All', pager: 'Pager', acars: 'ACARS', telemetry: 'Telemetry', burst_fsk: 'Burst FSK', airband: 'Airband',
+};
 
 export const TRANSCRIPT_STATUS = {
   pending: 'Transcribing…',
@@ -85,6 +87,19 @@ export function telemetryRecords(packets, receiverId) {
       summary: `Likely pulse count ${packet.pulse_count.toLocaleString()}`,
       frequency: frequencyMhz(packet.frequency_hz, 3),
     }, [packet.transmitter_id, packet.pulse_count, packet.raw_hex, 'CRC verified']);
+  });
+}
+
+export function burstFskRecords(packets, receiverId) {
+  return (packets ?? []).map(packet => {
+    const zigbee = packet.mode === 'zigbee_100k';
+    const protocol = zigbee ? 'GB Smart Energy Zigbee' : '2DD4 FSK';
+    return record('burst_fsk', packet, receiverId, packet.received_at, {
+      title: zigbee ? (packet.pan ? `Zigbee PAN ${packet.pan}` : 'Zigbee frame') : `2DD4 frame · ${packet.prefix}`,
+      summary: [frequencyMhz(packet.frequency_hz, 3), 'CRC verified',
+        packet.spectral_inversion && 'Inverted IQ'].filter(Boolean).join(' · '),
+      frequency: frequencyMhz(packet.frequency_hz, 3), facet: protocol,
+    }, [protocol, packet.source, packet.destination, packet.nwk_originator, packet.raw_hex, packet.fcs]);
   });
 }
 

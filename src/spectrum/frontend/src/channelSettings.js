@@ -3,6 +3,7 @@ import {AIRBAND_MODE, AIRBAND_RANGE, AIRBAND_TITLE, channelEdges, FULL_RANGE} fr
 const airbandWidth = AIRBAND_RANGE[1] - AIRBAND_RANGE[0];
 export const PRIMARY_CHANNEL_TAB = 'channel-primary';
 export const NEW_CHANNEL_TAB = 'channel-new';
+export const BURST_FSK_MODES = ['zigbee_100k', 'fsk_4800'];
 
 export const MODES = {
   usb: {label: 'USB · Upper sideband', width: 2700, min: 500, max: 4000},
@@ -14,6 +15,8 @@ export const MODES = {
   acars: {label: 'ACARS · Aircraft data link', width: 10000, min: 8000, max: 20000},
   pager: {label: 'Pager · POCSAG / FLEX', width: 20000, min: 10000, max: 25000},
   telemetry: {label: 'Telemetry · VHF pulse packets', width: 20000, min: 10000, max: 25000},
+  zigbee_100k: {label: 'GB Smart Energy Zigbee · 100 ksymbol/s', width: 200000, min: 160000, max: 240000},
+  fsk_4800: {label: '2DD4 FSK · 4.8 kbit/s', width: 120000, min: 100000, max: 160000},
   vhf_qpsk: {label: 'Orbit LN · VHF QPSK / 64-QAM', width: 12500, min: 12500, max: 25000},
   [AIRBAND_MODE]: {label: AIRBAND_TITLE, width: airbandWidth, min: airbandWidth, max: airbandWidth},
   iq: {label: 'IQ · Complex samples', width: 25000, min: 1000, max: 56000000},
@@ -31,7 +34,7 @@ export function isIqMode(mode) {
 
 export function isAudioMode(mode) {
   return Boolean(mode && !isLegacyOrbitMode(mode) && !isIqMode(mode)
-    && !['acars', 'pager', 'telemetry', 'vhf_qpsk', AIRBAND_MODE].includes(mode));
+    && !['acars', 'pager', 'telemetry', 'vhf_qpsk', AIRBAND_MODE, ...BURST_FSK_MODES].includes(mode));
 }
 
 export function isLegacyOrbitMode(mode) {

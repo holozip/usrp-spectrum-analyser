@@ -1,0 +1,257 @@
+"""Receive the GB Smart Energy PHY and the observed 4.8 kbit/s 2DD4 frames."""
+
+from binascii import crc_hqx
+from collections import deque
+from functools import lru_cache
+
+import numpy as np
+
+from .dsp import signal
+from .modes import BURST_FSK_MODES, WIDE_IQ_RATE, ZIGBEE_MODE
+
+RATE = WIDE_IQ_RATE
+BIT_REVERSE = bytes(int(f"{byte:08b}"[::-1], 2) for byte in range(256))
+ZIGBEE_SYNC = b"1001000001001110"
+SLOW_FSK_SYNC = b"0010110111010100"
+FLIP_BITS = bytes.maketrans(b"01", b"10")
+MAX_ZIGBEE_PSDU = 0x7FF
+SLOW_FSK_FRAME_BYTES = 16
+
+
+@lru_cache(maxsize=1)
+def _pn9_mask():
+    result = bytearray()
+    state = 0x1FF
+    for _ in range(MAX_ZIGBEE_PSDU):
+        byte = 0
+        for _ in range(8):
+            feedback = (state ^ (state >> 5)) & 1
+            state = (state >> 1) | (feedback << 8)
+            byte = (byte << 1) | feedback
+        result.append(byte)
+    return bytes(result)
+
+
+def crc16_8005(data):
+    """Non-reflected 0x8005 with zero initial and final XOR values."""
+    crc = 0
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            crc = ((crc << 1) & 0xFFFF) ^ (0x8005 if crc & 0x8000 else 0)
+    return crc
+
+
+def _hex(data):
+    return data.hex(" ").upper()
+
+
+def decode_zigbee(phr, psdu):
+    """Check the observed uncoded, whitened, 16-bit-FCS GB profile."""
+    length = phr & MAX_ZIGBEE_PSDU
+    if phr & 0xF800 != 0x1800 or length < 5 or len(psdu) != length:
+        return None
+    data = bytes(value ^ mask for value, mask in zip(psdu, _pn9_mask()))
+    fcs = int.from_bytes(data[-2:], "big")
+    if crc_hqx(data[:-2], 0) != fcs:
+        return None
+    mac = data.translate(BIT_REVERSE)
+    control = int.from_bytes(mac[:2], "little")
+    record = {
+        "sync": "904E", "phr": f"{phr:04X}", "psdu_bytes": length,
+        "fcs": f"{fcs:04X}", "fcs_ok": True, "raw_hex": _hex(mac),
+        "mac_frame_control": f"{control:04X}", "frame_type": control & 7,
+    }
+
+    # This is the short-address, PAN-compressed data layout in the captures.
+    if control == 0x8841 and length >= 11:
+        record.update(mac_sequence=mac[2], pan=f"{int.from_bytes(mac[3:5], 'little'):04X}",
+                      destination=f"{int.from_bytes(mac[5:7], 'little'):04X}",
+                      source=f"{int.from_bytes(mac[7:9], 'little'):04X}")
+        nwk = mac[9:-2]
+        if len(nwk) >= 8 and nwk[0] & 0x3F == 0x09:
+            record.update(nwk_destination=f"{int.from_bytes(nwk[2:4], 'little'):04X}",
+                          nwk_source=f"{int.from_bytes(nwk[4:6], 'little'):04X}",
+                          nwk_radius=nwk[6], nwk_sequence=nwk[7], nwk_secured=bool(nwk[1] & 2))
+            if len(nwk) >= 16 and nwk[1] & 0x18 == 0x10:
+                record["nwk_originator"] = nwk[8:16][::-1].hex(":")
+    return record
+
+
+def decode_slow_fsk(frame):
+    """Check the fixed layout observed after the 2DD4 sync word."""
+    if len(frame) != SLOW_FSK_FRAME_BYTES or frame[0] != 0x0D:
+        return None
+    fcs = int.from_bytes(frame[-2:], "big")
+    if crc16_8005(frame[:-2]) != fcs:
+        return None
+    return {
+        "sync": "2DD4", "fcs": f"{fcs:04X}", "fcs_ok": True, "raw_hex": _hex(frame),
+        "payload_hex": _hex(frame[1:-2]), "prefix": frame[1:3].hex().upper(),
+    }
+
+
+def _slice_frame(bits, begin, zigbee):
+    start = begin + 16
+    if zigbee:
+        if len(bits) < start + 16:
+            return None
+        phr = int(bits[start:start + 16], 2)
+        if phr & 0xF800 != 0x1800:
+            return None
+        start += 16
+        length = phr & MAX_ZIGBEE_PSDU
+    else:
+        length = SLOW_FSK_FRAME_BYTES
+    end = start + 8 * length
+    if end > len(bits) or length == 0:
+        return None
+    data = int(bits[start:end], 2).to_bytes(length, "big")
+    return decode_zigbee(phr, data) if zigbee else decode_slow_fsk(data)
+
+
+class BurstFskDecoder:
+    """Find bursts in 480 kS/s channel IQ and return checksum-verified frames."""
+
+    def __init__(self, mode):
+        if mode not in BURST_FSK_MODES:
+            raise ValueError(f"Unsupported burst FSK mode: {mode}")
+        self.zigbee = mode == ZIGBEE_MODE
+        self.sync = ZIGBEE_SYNC if self.zigbee else SLOW_FSK_SYNC
+        self.baud = 100_000 if self.zigbee else 4_800
+        self.period = RATE / self.baud
+        self.window = RATE // (4_000 if self.zigbee else 1_000)
+        self.quiet_needed = 5 if self.zigbee else 4
+        self.preroll = deque(maxlen=8)
+        self.burst = []
+        self.remainder = np.empty(0, dtype=np.complex64)
+        self.quiet = 0
+        self.floor = None
+        self.max_windows = int(0.19 * RATE / self.window)
+        self.min_windows = int((0.001 if self.zigbee else 0.035) * RATE / self.window)
+        bandwidths = (68_000, 97_000, 53_500, 110_000) if self.zigbee else (62_000,)
+        self.channel_filters = [signal.butter(5, width, fs=RATE, output="sos") for width in bandwidths]
+        self.phase_filter = signal.butter(3, 8_160, fs=RATE, output="sos") if not self.zigbee else None
+        width = round((44 if self.zigbee else 65) * self.period)
+        window = np.hanning(width)
+        wave = np.exp(-1j * np.pi / self.period * np.arange(width))
+        self.preamble = (window * wave / window.sum())[::-1]
+        self.preamble_power = window / window.sum()
+
+    def _preambles(self, frequency):
+        tone = np.abs(signal.fftconvolve(frequency, self.preamble, mode="valid"))
+        mean = signal.fftconvolve(frequency, self.preamble_power, mode="valid")
+        square = signal.fftconvolve(frequency ** 2, self.preamble_power, mode="valid")
+        score = tone / np.sqrt(np.maximum(square - mean ** 2, 1))
+        minimum = 0.38 if self.zigbee else 0.52
+        score[(tone < (9_000 if self.zigbee else 12_000)) | (score < minimum)] = 0
+        # An alternating preamble can give several nearby peaks for a single frame.
+        peaks = signal.find_peaks(np.r_[0, score, 0], height=minimum,
+                                  distance=round((36 if self.zigbee else 70) * self.period))[0] - 1
+        return peaks
+
+    def _extract(self, phase, frequency, candidate):
+        period = self.period
+        width = len(self.preamble)
+        trace = frequency[candidate:candidate + width]
+        offset = np.mean(trace)
+        if not self.zigbee:
+            low, high = np.percentile(trace, (10, 90))
+            offset = (low + high) / 2
+        # Position the symbol centers relative to the alternating preamble.
+        phasor = np.dot(trace - offset, self.preamble[::-1])
+        anchor = (-np.angle(phasor) * period / np.pi) % period
+        start = max(period, candidate - round(30 * period))
+        stop = min(len(frequency) - period, candidate + width + round(
+            (40 + (MAX_ZIGBEE_PSDU if self.zigbee else SLOW_FSK_FRAME_BYTES) * 8) * period))
+        times = np.arange(start, stop, period)
+        if len(times) < 48:
+            return None
+        grid = np.arange(len(phase))
+        preamble_bits = 48 if self.zigbee else 50
+        steps = (0, -.10, .10, -.20, .20, -.32, .32, -.44, .44)
+        integrations = (.32, .46, .22) if self.zigbee else (0,)
+        offsets = (offset, offset - 4_000, offset + 4_000) if self.zigbee else (offset,)
+        for window in integrations:
+            for step in steps:
+                aligned = times + anchor + step * period
+                if self.zigbee:
+                    size = window * period
+                    values = (np.interp(aligned + size, grid, phase)
+                              - np.interp(aligned - size, grid, phase)) * RATE / (4 * np.pi * size)
+                else:
+                    values = np.interp(aligned, grid[:-1], frequency)
+                for center in offsets:
+                    data = ((values > center).astype(np.uint8) + ord("0")).tobytes()
+                    for inverted, bits in ((False, data), (True, data.translate(FLIP_BITS))):
+                        # A valid word must follow the same alternating preamble
+                        # that produced the detection, never a later payload.
+                        begin = bits.find(self.sync, preamble_bits, round((candidate - start) / period)
+                                          + (96 if self.zigbee else 135))
+                        if begin < 0:
+                            continue
+                        preamble = bits[begin - preamble_bits:begin]
+                        if sum(a == b for a, b in zip(preamble, preamble[1:])) > 5:
+                            continue
+                        record = _slice_frame(bits, begin, self.zigbee)
+                        if record is not None:
+                            record.update(spectral_inversion=inverted, carrier_offset_hz=round(float(offset)))
+                            return round(aligned[begin]), record
+        return None
+
+    def _decode(self, samples):
+        found = []
+        for index, band in enumerate(self.channel_filters):
+            iq = signal.sosfiltfilt(band, samples)
+            phase = np.unwrap(np.angle(iq))
+            frequency = np.diff(phase) * RATE / (2 * np.pi)
+            if self.phase_filter is not None:
+                frequency = signal.sosfiltfilt(self.phase_filter, frequency)
+            if index == 0:
+                candidates = self._preambles(frequency)
+            for candidate in candidates:
+                if any(abs(sync - candidate) < self.period * (76 if self.zigbee else 99) for sync, _ in found):
+                    continue
+                result = self._extract(phase, frequency, candidate)
+                if result is not None and all(abs(result[0] - sync) > self.period * 5 for sync, _ in found):
+                    found.append(result)
+        return [packet for _, packet in sorted(found)]
+
+    def process(self, samples):
+        samples = np.concatenate((self.remainder, samples))
+        end = len(samples) // self.window * self.window
+        self.remainder = samples[end:].copy()
+        windows = samples[:end].reshape(-1, self.window)
+        if not len(windows):
+            return []
+        powers = np.mean(np.abs(windows) ** 2, axis=1)
+        if self.floor is None:
+            self.floor = max(float(np.percentile(powers, 18)), 1e-18)
+        packets = []
+        for samples, power in zip(windows, powers):
+            loud = power > (2.5 if self.zigbee else 2.3) * self.floor
+            if self.burst or loud:
+                if not self.burst:
+                    self.burst.extend(self.preroll)
+                self.burst.append(samples.copy())
+                self.quiet = 0 if loud else self.quiet + 1
+                if self.quiet >= self.quiet_needed or len(self.burst) >= self.max_windows:
+                    if len(self.burst) >= self.min_windows:
+                        packets.extend(self._decode(np.concatenate(self.burst)))
+                    if self.quiet < self.quiet_needed:
+                        self.floor = max(float(power), 1e-18)
+                    self.burst.clear()
+                    self.quiet = 0
+            else:
+                self.floor = max(self.floor * .97 + float(power) * .03, 1e-18)
+            self.preroll.append(samples.copy())
+        return packets
+
+    def finish(self):
+        """Drain a saved IQ stream, whose final burst may end before the quiet tail."""
+        if len(self.burst) < self.min_windows:
+            self.burst.clear()
+            return []
+        result = self._decode(np.concatenate((*self.burst, self.remainder)))
+        self.burst.clear()
+        return result

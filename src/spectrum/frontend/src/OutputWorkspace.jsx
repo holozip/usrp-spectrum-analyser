@@ -1,14 +1,15 @@
 import {memo, useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {BURST_FSK_MODES} from './channelSettings.js';
 import {OutputDetails} from './OutputDetails.jsx';
-import {acarsRecords, airbandRecords, OUTPUT_TYPES, pagerRecords, telemetryRecords} from './outputRecords.js';
-import {fetchAcarsLog, fetchPagingLog, fetchTelemetryLog} from './receiverApi.js';
+import {acarsRecords, airbandRecords, burstFskRecords, OUTPUT_TYPES, pagerRecords, telemetryRecords} from './outputRecords.js';
+import {fetchAcarsLog, fetchBurstFskLog, fetchPagingLog, fetchTelemetryLog} from './receiverApi.js';
 import {useOutputLog} from './useOutputLog.js';
 
 const dayFormat = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeZone: 'UTC'});
 const timeFormat = new Intl.DateTimeFormat(undefined, {hourCycle: 'h23', hour: '2-digit', minute: '2-digit',
   second: '2-digit', timeZone: 'UTC'});
 const FACETS = {pager: ['Protocol', 'All protocols'], acars: ['ACARS label', 'All labels'],
-  airband: ['Channel', 'All channels']};
+  burst_fsk: ['Protocol', 'All protocols'], airband: ['Channel', 'All channels']};
 
 const OutputList = memo(function OutputList({items, byAircraft, selected, select}) {
   const groups = Map.groupBy(items, item => byAircraft ? item.aircraft : dayFormat.format(item.time));
@@ -45,13 +46,15 @@ export default function OutputWorkspace({open, close, type, setType, listen, ban
   const pager = useOutputLog(fetchPagingLog, listen?.paging_revision, receiverId, open && !disconnected);
   const acars = useOutputLog(fetchAcarsLog, listen?.acars_revision, receiverId, open && !disconnected);
   const telemetry = useOutputLog(fetchTelemetryLog, listen?.telemetry_revision, receiverId, open && !disconnected);
+  const burstFsk = useOutputLog(fetchBurstFskLog, listen?.burst_fsk_revision, receiverId, open && !disconnected);
   const timeline = playback.timeline?.archive_id === receiverId ? playback.timeline : null;
   const pages = useMemo(() => pagerRecords(pager.messages, receiverId), [pager.messages, receiverId]);
   const messages = useMemo(() => acarsRecords(acars.messages, receiverId), [acars.messages, receiverId]);
   const packets = useMemo(() => telemetryRecords(telemetry.messages, receiverId), [telemetry.messages, receiverId]);
+  const bursts = useMemo(() => burstFskRecords(burstFsk.messages, receiverId), [burstFsk.messages, receiverId]);
   const clips = useMemo(() => airbandRecords(timeline?.transmissions, receiverId), [timeline?.transmissions, receiverId]);
-  const records = useMemo(() => [...pages, ...messages, ...packets, ...clips].sort((a, b) => b.time - a.time),
-    [pages, messages, packets, clips]);
+  const records = useMemo(() => [...pages, ...messages, ...packets, ...bursts, ...clips].sort((a, b) => b.time - a.time),
+    [pages, messages, packets, bursts, clips]);
   const current = useMemo(() => new Map(records.map(item => [item.id, item])), [records]);
 
   useEffect(() => {
@@ -94,15 +97,18 @@ export default function OutputWorkspace({open, close, type, setType, listen, ban
     pager: {loading: pager.messages == null, failed: pager.failed},
     acars: {loading: acars.messages == null, failed: acars.failed},
     telemetry: {loading: listen?.telemetry_revision != null && telemetry.messages == null, failed: telemetry.failed},
+    burst_fsk: {loading: listen?.burst_fsk_revision != null && burstFsk.messages == null, failed: burstFsk.failed},
     airband: {loading: timeline == null && band?.available !== false, failed: playback.loadError},
   };
   const visibleSources = type === 'all' ? Object.keys(sources) : [type];
   const failed = visibleSources.filter(source => sources[source].failed).map(source => OUTPUT_TYPES[source]);
   const loading = visibleSources.some(source => sources[source].loading && !sources[source].failed);
-  const receiving = listen?.settings?.mode === type || listen?.channels?.some(channel => channel.settings.mode === type);
+  const receiving = [listen?.settings, ...(listen?.channels ?? []).map(channel => channel.settings)]
+    .some(settings => type === 'burst_fsk' ? BURST_FSK_MODES.includes(settings?.mode) : settings?.mode === type);
   const waiting = type === 'pager' && receiving ? 'Waiting for pager messages…'
     : type === 'acars' && receiving ? 'Waiting for ACARS messages…'
       : type === 'telemetry' && receiving ? 'Waiting for telemetry packets…'
+        : type === 'burst_fsk' && receiving ? 'Waiting for CRC-verified bursts…'
         : type === 'airband' && band?.enabled ? 'Waiting for airband recordings…' : 'No output received yet.';
 
   function scrollToResults() {

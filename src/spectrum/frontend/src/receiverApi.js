@@ -26,6 +26,10 @@ export function fetchTelemetryLog(signal) {
   return fetchJson('/api/listen/telemetry', {signal});
 }
 
+export function fetchBurstFskLog(signal) {
+  return fetchJson('/api/listen/burst-fsk', {signal});
+}
+
 export function fetchBandTimeline(signal) {
   return fetchJson('/api/band-monitor', {signal});
 }

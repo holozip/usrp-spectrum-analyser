@@ -67,6 +67,8 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
             self.reply_json(200, self.receiver_state.listening.paging_log())
         elif self.path == "/api/listen/telemetry":
             self.reply_json(200, self.receiver_state.listening.telemetry_log())
+        elif self.path == "/api/listen/burst-fsk":
+            self.reply_json(200, self.receiver_state.listening.burst_fsk_log())
         elif self.path == "/api/listen/vhf-qpsk":
             self.reply_json(200, self.receiver_state.listening.vhf_qpsk_log())
         elif self.path in ("/api/listen/vhf-qpsk.pcapng", "/api/listen/vhf-qpsk.pcapng?live=1"):

@@ -15,11 +15,14 @@ from .demodulation import (
 )
 from .demodulators.acars import AcarsDecoder
 from .demodulators.dab import DabReceiver, available as dab_available
-from .demodulators.modes import DAB_FILTER, DAB_IQ_RATE, LEGACY_IQ_PRESETS, channel_filter_preset, iq_output_rate
+from .demodulators.modes import (
+    BURST_FSK_MODES, DAB_FILTER, DAB_IQ_RATE, LEGACY_IQ_PRESETS, channel_filter_preset, iq_output_rate,
+)
 from .demodulators.orbit.mac import orbit_mac_role, orbit_peer
 from .demodulators.orbit.receiver import OrbitReceiver
 from .demodulators.pager import PAGING_SETUP, PagingDecoder
 from .demodulators.rds.groups import RdsStation
+from .demodulators.subghz import BurstFskDecoder
 from .demodulators.telemetry import TelemetryDecoder
 from .orbit_recording import OrbitRecording
 from .sweep_plan import HIGH, LOW
@@ -28,6 +31,7 @@ from .sweep_plan import HIGH, LOW
 ACARS_LOG_LIMIT = 100
 PAGING_LOG_LIMIT = 100
 TELEMETRY_LOG_LIMIT = 100
+BURST_FSK_LOG_LIMIT = 100
 VHF_QPSK_LOG_LIMIT = 100
 MAX_ORBIT_CHANNELS = 6
 
@@ -42,7 +46,7 @@ class Tune:
 
     @property
     def audio_channels(self):
-        if self.mode in ("iq", "acars", "pager", "telemetry", "vhf_qpsk", AIRBAND_MODE):
+        if self.mode in ("iq", "acars", "pager", "telemetry", "vhf_qpsk", AIRBAND_MODE, *BURST_FSK_MODES):
             return 0
         return 2 if self.mode in ("wfm_stereo", "dab") else 1
 
@@ -193,6 +197,8 @@ class Listening:
         self.paging_revision = 0
         self.telemetry_messages = deque(maxlen=TELEMETRY_LOG_LIMIT)
         self.telemetry_revision = 0
+        self.burst_fsk_messages = deque(maxlen=BURST_FSK_LOG_LIMIT)
+        self.burst_fsk_revision = 0
         self.vhf_qpsk_messages = deque(maxlen=VHF_QPSK_LOG_LIMIT)
         self.vhf_qpsk_revision = 0
         self.orbit_generation = 0
@@ -227,6 +233,7 @@ class Listening:
                     "paging_available": self.paging_binary is not None, "paging_revision": self.paging_revision,
                     "dab_available": dab_available() and signal is not None,
                     "telemetry_revision": self.telemetry_revision,
+                    "burst_fsk_revision": self.burst_fsk_revision,
                     "vhf_qpsk_revision": self.vhf_qpsk_revision,
                     "orbit_generation": self.orbit_generation,
                     "orbit_activity": sorted(activity, key=lambda carrier: carrier["frequency_hz"]),
@@ -372,6 +379,10 @@ class Listening:
     def telemetry_log(self):
         with self.condition:
             return {"messages": list(reversed(self.telemetry_messages))}
+
+    def burst_fsk_log(self):
+        with self.condition:
+            return {"messages": list(reversed(self.burst_fsk_messages))}
 
     def vhf_qpsk_log(self):
         with self.condition:
@@ -555,7 +566,7 @@ class Listening:
             return None
 
     def publish(self, revision, epoch, pcm, power, squelched, broadcast=None, snr=None, acars=(), telemetry=(),
-                vhf_qpsk=()):
+                vhf_qpsk=(), burst_fsk=()):
         with self.condition:
             if revision == self.revision and epoch == self.epoch:
                 owner = self.parent or self
@@ -576,6 +587,14 @@ class Listening:
                         owner.telemetry_revision += 1
                         owner.telemetry_messages.append({
                             **packet, "id": owner.telemetry_revision, "frequency_hz": self.request.frequency_hz,
+                            "received_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                        })
+                elif self.request and self.request.mode in BURST_FSK_MODES:
+                    for frame in burst_fsk:
+                        owner.burst_fsk_revision += 1
+                        owner.burst_fsk_messages.append({
+                            **frame, "id": owner.burst_fsk_revision, "mode": self.request.mode,
+                            "frequency_hz": self.request.frequency_hz,
                             "received_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
                         })
                 elif self.request and self.request.mode == "vhf_qpsk":
@@ -775,6 +794,7 @@ class ChannelWorker:
         acars = None
         pager = None
         telemetry = None
+        burst_fsk = None
         vhf_qpsk = None
         translate = None
         dab = None
@@ -830,6 +850,7 @@ class ChannelWorker:
                                                      rds_station=self.listening.read_rds_station(revision, epoch))
                         acars = AcarsDecoder(AUDIO_RATE) if request.mode == "acars" else None
                         telemetry = TelemetryDecoder() if request.mode == "telemetry" else None
+                        burst_fsk = BurstFskDecoder(request.mode) if request.mode in BURST_FSK_MODES else None
                         if request.mode == "pager":
                             pager = PagingDecoder(self.listening.paging_binary)
                         if request.mode == "dab":
@@ -857,6 +878,9 @@ class ChannelWorker:
                     elif telemetry is not None:
                         self.listening.publish(revision, epoch, b"", power, False, snr=dsp.snr_db,
                                                telemetry=telemetry.process(output))
+                    elif burst_fsk is not None:
+                        self.listening.publish(revision, epoch, b"", power, False, snr=dsp.snr_db,
+                                               burst_fsk=burst_fsk.process(output))
                     elif request.mode == "iq":
                         self.listening.publish(revision, epoch, output.astype("<c8", copy=False).tobytes(),
                                                power, False, snr=dsp.snr_db)

@@ -7,7 +7,10 @@ from .am import AmDemodulator
 from .broadcast_fm import BroadcastFmDemodulator
 from .dsp import FftDecimator, Resampler, lowpass, lowpass_resampler, signal
 from .iq import IqDemodulator
-from .modes import BROADCAST_FM_MODES, DAB_FILTER, DAB_IQ_RATE, WIDE_IQ_RATE, iq_decimation, iq_output_rate
+from .modes import (
+    BROADCAST_FM_MODES, BURST_FSK_MODES, DAB_FILTER, DAB_IQ_RATE, WIDE_IQ_RATE,
+    iq_decimation, iq_output_rate,
+)
 from .nfm import NarrowFmDemodulator
 from .pager import PagerDemodulator
 from .ssb import SidebandDemodulator
@@ -36,7 +39,10 @@ class ChannelDemodulator:
 
     def __init__(self, rate, offset, mode, bandwidth, deemphasis, rds_station=None):
         # Packet decoders consume the same AM audio or narrow IQ as these modes.
-        mode = {"acars": "am", "telemetry": "iq", "vhf_qpsk": "iq"}.get(mode, mode)
+        if mode in ("telemetry", "vhf_qpsk", *BURST_FSK_MODES):
+            mode = "iq"
+        elif mode == "acars":
+            mode = "am"
         self.mode = mode
         iq_rate = iq_output_rate(bandwidth) if mode == "iq" else None
         dab = mode == "dab" or iq_rate == DAB_IQ_RATE
