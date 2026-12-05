@@ -180,13 +180,35 @@ p { color: #a7babd; margin: 5px 0 0; }
 button:disabled { opacity: .55; cursor: default; }
 button { font: inherit; color: inherit; background: #243136; border: 1px solid #53676b; border-radius: 8px; padding: 8px 16px; cursor: pointer; }
 #spectrum-panel { --spectrum-min: 180px; --waterfall-min: 100px;
-  display: grid; grid-template-rows: auto auto minmax(var(--spectrum-min), var(--spectrum-share, 3fr))
+  display: grid; grid-template-rows: auto auto auto minmax(var(--spectrum-min), var(--spectrum-share, 3fr))
     12px minmax(var(--waterfall-min), var(--waterfall-share, 1fr));
   min-width: 0; border: 1px solid #35454a; border-radius: 14px; background: #171f23; overflow: hidden; }
 .bar { padding: 8px 12px; border-bottom: 1px solid #35454a; font-size: .92rem; }
 #peak-key { color: #f6b76b; }
 #trace-source { font: inherit; color: #ecf4f3; background: #243136; border: 1px solid #53676b; border-radius: 5px; }
+.captured-band { padding: 3px 7px; font-size: .78rem; }
 #state { color: #79e4ce; font-weight: 600; }
+.display-history { display: flex; align-items: center; gap: 8px; min-height: 29px; padding: 2px 12px;
+  color: #a7babd; border-bottom: 1px solid #35454a; font-size: .78rem; white-space: nowrap; }
+.display-history input { flex: 1; min-width: 0; margin: 0; accent-color: #79e4ce; }
+.display-history output { min-width: 9.5em; text-align: right; font-variant-numeric: tabular-nums; }
+.display-history button { padding: 3px 7px; }
+.archive-timeline { flex-wrap: wrap; }
+.archive-timeline > input { min-width: 5rem; }
+.archive-timeline select, .archive-jump input { font: inherit; color: inherit; background: #243136;
+  border: 1px solid #53676b; border-radius: 5px; padding: 3px 5px; color-scheme: dark; }
+.archive-jump { display: flex; align-items: center; gap: 5px; }
+.archive-activity { display: flex; align-items: center; gap: 8px; flex: 1 0 100%; min-width: 0; }
+.archive-activity-graph { position: relative; flex: 1; min-width: 0; background: #101519; }
+.archive-activity canvas { display: block; width: 100%; height: 28px; cursor: crosshair; }
+.archive-activity canvas:focus-visible { outline: 1px solid #79e4ce; }
+.archive-activity-position { position: absolute; inset-block: 0; width: 1px; background: #f2fcff; pointer-events: none; }
+.archive-activity output { min-width: 14em; }
+@media (max-width: 600px) {
+  .archive-activity { flex-wrap: wrap; }
+  .archive-activity-graph { min-width: 40%; }
+  .archive-activity output { min-width: 0; }
+}
 #capture-window { position: relative; min-width: 0; min-height: 0; }
 .capture-tools { position: absolute; z-index: 1; top: 8px; right: 20px; display: flex;
   align-items: center; flex-wrap: wrap; justify-content: flex-end; max-width: calc(100% - 40px);
@@ -203,6 +225,10 @@ button { font: inherit; color: inherit; background: #243136; border: 1px solid #
   stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 #freeze[aria-pressed="false"] .resume-icon, #freeze[aria-pressed="true"] .freeze-icon { display: none; }
 #plot { cursor: grab; touch-action: pan-y; display: block; width: 100%; height: 100%; }
+.spectrum-pointer { position: absolute; bottom: 34px; pointer-events: none; overflow: hidden; }
+.spectrum-selection, .spectrum-cursor { position: absolute; inset-block: 0; }
+.spectrum-selection { background: #66dec533; }
+.spectrum-cursor { width: 1px; background: #c1d2d5; }
 #power-axis { position: absolute; left: 0; cursor: ns-resize; touch-action: none; }
 #power-axis.panning { cursor: grabbing; }
 #capture-divider { display: grid; place-items: center; margin: 0 20px 0 58px;
@@ -452,3 +478,15 @@ button:focus-visible, select:focus-visible, input:focus-visible {
   .sidebar-open #waterfall-panel { grid-template-columns: minmax(0, 1fr); }
   .sidebar-open .waterfall-scale { min-width: 0; gap: 6px; }
 }
+
+.survey-controls { display: grid; justify-items: start; gap: 10px; margin-top: 12px; }
+.survey-range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; width: 100%; }
+.survey-range label { display: grid; gap: 4px; font-size: .85rem; }
+.survey-range input { box-sizing: border-box; width: 100%; }
+.survey-save, .survey-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: .85rem; }
+.survey-actions, #survey-panel > button { margin-top: 10px; }
+.survey-progress progress { width: 100%; accent-color: #79e4ce; }
+.survey-candidates { list-style: none; padding: 0; margin: 8px 0; }
+.survey-candidates li { border-top: 1px solid #35454a; padding: 8px 0; font-size: .85rem; }
+.survey-candidates summary { cursor: pointer; }
+.survey-lo { display: inline-block; margin-right: 8px; }

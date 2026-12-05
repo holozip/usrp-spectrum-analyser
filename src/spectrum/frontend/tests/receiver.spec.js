@@ -225,6 +225,176 @@ test('a burst appears on one waterfall row with the peak-hold trace hidden', asy
   })).toBe(true);
 });
 
+test('display history keeps collecting while paused and reviews both plots across a retune', async ({page}) => {
+  const initialFocus = [130e6, 132e6];
+  const nextFocus = [150e6, 152e6];
+  const {state, writes} = await mockReceiver(page, {
+    focus: initialFocus, continuous: true, trace: Array(32).fill(-100),
+  });
+  await page.goto('/');
+  const history = page.getByRole('slider', {name: 'Display history'});
+  const freeze = page.getByRole('button', {name: 'Freeze trace'});
+  const plot = page.locator('#plot');
+  const waterfall = page.locator('#waterfall');
+  const topPixel = () => waterfall.evaluate(canvas => Array.from(canvas.getContext('2d')
+    .getImageData(canvas.width / 2, 0, 1, 1).data));
+  await expect(history).toBeEnabled();
+  await freeze.click();
+  const pausedAt = await history.inputValue();
+  const pausedTrace = await plot.evaluate(canvas => canvas.toDataURL());
+  const pausedPixel = await topPixel();
+  expect(pausedPixel[3]).toBe(255);
+
+  state.focus = nextFocus;
+  state.trace = Array(32).fill(-25);
+  await expect.poll(async () => Number(await history.getAttribute('max'))).toBeGreaterThan(Number(pausedAt));
+  await expect(history).toHaveValue(pausedAt);
+  expect(await plot.evaluate(canvas => canvas.toDataURL())).toBe(pausedTrace);
+  expect(await topPixel()).toEqual(pausedPixel);
+
+  await expect(async () => {
+    await history.press('End');
+    await expect(plot).toHaveAttribute('aria-label', /150.0000 MHz to 152.0000 MHz/, {timeout: 500});
+  }).toPass({timeout: 4000});
+  expect(await topPixel()).not.toEqual(pausedPixel);
+  expect((await topPixel())[3]).toBe(255);
+  await expect(freeze).toHaveAttribute('aria-pressed', 'true');
+
+  await history.press('Home');
+  await expect(plot).toHaveAttribute('aria-label', /130.0000 MHz to 132.0000 MHz/);
+  expect(await topPixel()).toEqual(pausedPixel);
+  const oldest = await history.inputValue();
+  await waterfall.press('ArrowUp');
+  await expect.poll(async () => Number(await history.inputValue())).toBeGreaterThan(Number(oldest));
+  await waterfall.hover();
+  await page.mouse.wheel(0, 120);
+  await expect(history).toHaveValue(oldest);
+  await plot.press('+');
+  await expect(plot).not.toHaveAttribute('aria-label', /130.0000 MHz to 132.0000 MHz/);
+  expect(writes).toEqual([]);
+
+  await freeze.click();
+  await expect(history).toHaveAttribute('aria-valuetext', /^Live/);
+  await expect(plot).toHaveAttribute('aria-label', /130.0000 MHz to 132.0000 MHz/);
+});
+
+test('view-only zoom keeps the wide capture and preserves the frequency window while scrubbing', async ({page}) => {
+  const {state, writes} = await mockReceiver(page, {
+    focus: [100e6, 156e6], continuous: true, rate: 56e6, trace: Array(2048).fill(-75),
+  });
+  await page.goto('/');
+  const viewOnly = page.getByRole('button', {name: 'View only'});
+  const plot = page.locator('#plot');
+  const timeline = page.getByRole('slider', {name: 'Display history'});
+  const capturedBand = page.getByRole('button', {name: 'Captured band'});
+  await expect(timeline).toBeEnabled();
+  await viewOnly.click();
+  await expect(viewOnly).toHaveAttribute('aria-pressed', 'true');
+  await plot.press('+');
+  await expect(plot).toHaveAttribute('aria-label', /103.0 MHz to 153.0 MHz/);
+  await expect(page.locator('#detail')).toContainText('50 MHz view · 56 MS/s capture');
+  await expect.poll(() => page.locator('#waterfall').evaluate(canvas => canvas.getContext('2d')
+    .getImageData(canvas.width / 2, 0, 1, 1).data[3])).toBe(255);
+  await plot.press('-');
+  await expect(capturedBand).toBeDisabled();
+  await plot.press('+');
+
+  await timeline.press('Home');
+  await expect(timeline).toHaveAttribute('aria-valuetext', /^Paused/);
+  await expect(plot).toHaveAttribute('aria-label', /103.0 MHz to 153.0 MHz/);
+  const oldest = await timeline.inputValue();
+  await timeline.press('ArrowRight');
+  await expect.poll(() => timeline.inputValue()).not.toBe(oldest);
+  await expect(plot).toHaveAttribute('aria-label', /103.0 MHz to 153.0 MHz/);
+  await capturedBand.click();
+  await expect(plot).toHaveAttribute('aria-label', /100.0 MHz to 156.0 MHz/);
+  await expect(capturedBand).toBeDisabled();
+  expect(state.focus).toEqual([100e6, 156e6]);
+  expect(writes).toEqual([]);
+});
+
+test('the zoomed waterfall separates nearby peaks in current and older rows', async ({page}) => {
+  const trace = Array(16_384).fill(-104);
+  const peaks = [...trace];
+  // Both peaks occupy the same bin in the browser's 2,048-bin overview.
+  peaks[8192] = -27;
+  peaks[8196] = -30;
+  const {writes} = await mockReceiver(page, {
+    focus: [100e6, 156e6], continuous: true, rate: 56e6, trace, waterfallTrace: () => peaks,
+  });
+  await page.goto('/');
+  const plot = page.locator('#plot');
+  const waterfall = page.locator('#waterfall');
+  await expect.poll(() => waterfall.evaluate(canvas => canvas.getContext('2d')
+    .getImageData(canvas.width / 2, 5, 1, 1).data[3])).toBe(255);
+  await page.getByRole('button', {name: 'View only'}).click();
+  const box = await plot.boundingBox();
+  for (let zoom = 0; zoom < 3; zoom++) {
+    const y = box.y + box.height * 0.7;
+    await page.keyboard.down('Shift');
+    await page.mouse.move(box.x + 58 + (box.width - 78) * 0.45, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 58 + (box.width - 78) * 0.55, y);
+    await page.mouse.up();
+    await page.keyboard.up('Shift');
+  }
+  const brightRuns = row => waterfall.evaluate((canvas, index) => {
+    const pixels = canvas.getContext('2d').getImageData(0, index, canvas.width, 1).data;
+    let runs = 0;
+    for (let offset = 0; offset < pixels.length; offset += 4) {
+      if (pixels[offset] > 225 && (offset === 0 || pixels[offset - 4] <= 225)) runs++;
+    }
+    return runs;
+  }, row);
+  await expect.poll(() => brightRuns(0)).toBe(2);
+  await expect.poll(() => brightRuns(5)).toBe(2);
+  await page.getByRole('button', {name: 'Freeze trace'}).click();
+  expect(await brightRuns(0)).toBe(2);
+  expect(await brightRuns(5)).toBe(2);
+  expect(writes).toEqual([]);
+});
+
+test('cold history loads the selected block first and streams older visible waterfall rows', async ({page}) => {
+  await page.addInitScript(() => {
+    const {put, get} = IDBObjectStore.prototype;
+    window.historyStorage = {writes: [], reads: []};
+    IDBObjectStore.prototype.put = function (value, ...args) {
+      if (this.name === 'blocks') this.transaction.addEventListener('complete', () => {
+        window.historyStorage.writes.push({number: value.number, elapsed: value.entries.at(-1).elapsed});
+      });
+      return put.call(this, value, ...args);
+    };
+    IDBObjectStore.prototype.get = function (key) {
+      if (this.name === 'blocks') window.historyStorage.reads.push(key[1]);
+      return get.call(this, key);
+    };
+  });
+  await mockReceiver(page, {focus: [130e6, 132e6], continuous: true});
+  await page.goto('/');
+  const timeline = page.getByRole('slider', {name: 'Display history'});
+  const waterfall = page.locator('#waterfall');
+  const storage = () => page.evaluate(() => window.historyStorage);
+  await expect.poll(async () => (await storage()).writes.length, {timeout: 23_000}).toBeGreaterThanOrEqual(11);
+  const recorded = await storage();
+  expect(recorded.reads).toEqual([]);
+  await timeline.evaluate((slider, elapsed) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(slider, elapsed);
+    slider.dispatchEvent(new Event('input', {bubbles: true}));
+  }, String(recorded.writes[2].elapsed));
+
+  await expect(timeline).toHaveValue(String(recorded.writes[2].elapsed));
+  await expect(timeline).toHaveAttribute('aria-valuetext', /^Paused/);
+  await expect.poll(() => waterfall.evaluate(canvas => canvas.getContext('2d')
+    .getImageData(canvas.width / 2, 48, 1, 1).data[3])).toBe(255);
+  const {reads} = await storage();
+  expect(reads[0]).toBe(2);
+  expect(reads).toContain(1);
+  expect(reads.every(number => number <= 2)).toBe(true);
+
+  await page.getByRole('button', {name: 'Freeze trace'}).click();
+  await expect(timeline).toHaveAttribute('aria-valuetext', /^Live/);
+});
+
 test('waterfall auto range refits after scrolling and channel retuning while enabled', async ({page}) => {
   const focus = [130e6, 132.7e6];
   const {state, writes} = await mockReceiver(page, {

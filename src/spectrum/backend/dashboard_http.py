@@ -4,10 +4,12 @@ import mimetypes
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from urllib.parse import parse_qs
 
 import numpy as np
 
@@ -19,6 +21,7 @@ from .listening import (
 from .orbit_pcapng import CONTENT_TYPE as PCAPNG_CONTENT_TYPE, FILENAME as PCAPNG_FILENAME
 from .orbit_pcapng import capture_header, frame_blocks, stream_heartbeat
 from .receiver import MAX_AVERAGES
+from .survey import SurveyConflict
 from .sweep_plan import HIGH, LOW
 
 
@@ -33,6 +36,13 @@ WATERFALL_AFTER = re.compile(r"waterfall_after=([0-9]{1,16})")
 class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
     """Serve the dashboard and translate HTTP requests into receiver operations."""
 
+    survey = None
+    archive = None
+
+    def pause_survey(self):
+        if self.survey is not None and self.survey.token is not None:
+            self.survey.pause("Manual receiver control")
+
     def bookmark_recalled(self, bookmark, focus):
         sweep = self.receiver_state
         preset = bookmark_tune(bookmark)
@@ -40,6 +50,7 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
             listen = sweep.listening.recall(preset, LOW, HIGH, focus=focus)
         except ValueError as error:
             raise BookmarkConflict(str(error)) from error
+        self.pause_survey()
         sweep.bookmark_channel = asdict(preset)
         return {"channel": sweep.bookmark_channel, "listen": listen}
 
@@ -49,6 +60,16 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         if path == "/":
             self.serve_index()
+        elif self.survey is not None and path == "/api/survey":
+            self.reply_json(200, self.survey.status())
+        elif self.survey is not None and path == "/api/survey/report":
+            self.serve_survey_report(query)
+        elif self.archive is not None and path == "/api/spectrum-archive":
+            self.reply_json(200, self.archive.bounds())
+        elif self.archive is not None and path == "/api/spectrum-archive/view":
+            self.serve_archive_view(query)
+        elif self.archive is not None and path == "/api/spectrum-archive/activity":
+            self.serve_archive_activity(query)
         elif self.path in ("/api/sweep", "/api/sweep?survey=1"):
             self.serve_sweep()
         elif self.path == "/api/listen":
@@ -117,7 +138,9 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
     def do_POST(self):
         if self.handle_bookmarks():
             return
-        if self.path == "/api/listen":
+        if self.survey is not None and self.path == "/api/survey":
+            self.configure_survey()
+        elif self.path == "/api/listen":
             self.configure_listening()
         elif self.path == "/api/listen/channels":
             self.configure_extra_channel()
@@ -150,6 +173,67 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
             return
         self.reply("text/html; charset=utf-8", body)
 
+    def serve_survey_report(self, query):
+        try:
+            params = parse_qs(query, max_num_fields=4, strict_parsing=True)
+            if params.keys() - {"after", "limit", "run", "coverage"} or any(len(values) != 1 for values in params.values()):
+                raise ValueError("Invalid survey report parameters")
+            after = int(params.get("after", [0])[0])
+            limit = int(params.get("limit", [100])[0])
+            if not 0 <= after < 2**63 or not 1 <= limit <= 200:
+                raise ValueError("Expected a nonnegative cursor and 1–200 results")
+            coverage = params.get("coverage", ["1"])[0]
+            if coverage not in ("0", "1"):
+                raise ValueError("Expected coverage=0 or coverage=1")
+            result = self.survey.report(params.get("run", [None])[0], after, limit, coverage=coverage == "1")
+        except (ValueError, OverflowError) as error:
+            return self.reply_json(400, {"error": str(error)})
+        except KeyError:
+            return self.reply_json(404, {"error": "Survey run not found"})
+        except sqlite3.Error:
+            return self.reply_json(503, {"error": "Survey storage unavailable"})
+        return self.reply_json(200, result)
+
+    def configure_survey(self):
+        sweep = self.receiver_state
+        try:
+            value = self.bookmark_body()
+            if not isinstance(value, dict):
+                raise ValueError("Expected a survey action object")
+            action = value.pop("action", None)
+            if action in ("save", "prioritize", "try_decoder"):
+                candidate_id = value.pop("candidate_id", None)
+                if type(candidate_id) is not int or not 0 < candidate_id < 2**63:
+                    raise ValueError("Expected a survey candidate ID")
+                if action == "try_decoder" and value.keys() in ({"mode"}, {"mode", "frequency_hz"}):
+                    return self.reply_json(200, self.survey.queue_decoder(candidate_id, value["mode"],
+                                                                          value.get("frequency_hz")))
+                if value or action == "try_decoder":
+                    raise ValueError("Unexpected survey action fields")
+                operation = self.survey.save if action == "save" else self.survey.prioritize
+                return self.reply_json(200, operation(candidate_id))
+            if action == "pause" and not value:
+                with sweep.navigation_lock:
+                    state = self.survey.pause("Paused by operator")
+                return self.reply_json(200, state)
+            if action != "start" and (action != "resume" or value):
+                raise ValueError("Expected start, pause, resume, save, prioritize, or try_decoder")
+            with sweep.navigation_lock:
+                listening = sweep.listening.snapshot()
+                if listening["settings"] or listening["channels"] or sweep.band_monitor.session is not None:
+                    raise SurveyConflict("Stop active channels and the band monitor before surveying")
+                settings = sweep.survey_settings()
+                result = self.survey.start(value, settings) if action == "start" else self.survey.resume(settings)
+        except SurveyConflict as error:
+            return self.reply_json(409, {"error": str(error)})
+        except (ValueError, UnicodeError, RecursionError) as error:
+            return self.reply_json(400, {"error": str(error)})
+        except KeyError:
+            return self.reply_json(404, {"error": "Survey candidate not found"})
+        except sqlite3.Error:
+            return self.reply_json(503, {"error": "Survey storage unavailable"})
+        return self.reply_json(200, result)
+
     def serve_sweep(self):
         sweep = self.receiver_state
         snapshot = sweep.snapshot
@@ -173,7 +257,53 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
         frame["image_reject_requested"] = sweep.image_reject_requested
         frame["image_set"] = bool(snapshot["image_detail"])
         frame["survey_number"] = snapshot["number"]
+        if self.archive is not None:
+            frame["spectrum_archive"] = True
+        if self.survey is not None:
+            frame["survey_available"] = True
+            frame["survey_running"] = self.survey.token is not None
         self.reply_json(200, frame)
+
+    def serve_archive_activity(self, query):
+        try:
+            params = parse_qs(query, max_num_fields=2, strict_parsing=True)
+            if params.keys() != {"low", "high"} or any(len(values) != 1 for values in params.values()):
+                raise ValueError("Expected low and high frequencies")
+            low, high = float(params["low"][0]), float(params["high"][0])
+            if not (LOW <= low < high <= HIGH and high - low >= 1):
+                raise ValueError("Activity range is outside the supported frequencies")
+            result = self.archive.activity_overview(low, high)
+        except ValueError as error:
+            return self.reply_json(400, {"error": str(error)})
+        except (OSError, sqlite3.Error):
+            return self.reply_json(503, {"error": "Spectrum activity unavailable"})
+        try:
+            self.reply_json(200, result)
+        except ConnectionError:
+            pass
+
+    def serve_archive_view(self, query):
+        try:
+            params = parse_qs(query, max_num_fields=5, strict_parsing=True)
+            if params.keys() != {"time", "low", "high", "rows", "width"} or any(len(values) != 1 for values in params.values()):
+                raise ValueError("Expected time, low, high, rows and width")
+            timestamp, rows, width = (int(params[key][0]) for key in ("time", "rows", "width"))
+            low, high = (float(params[key][0]) for key in ("low", "high"))
+            if not (0 < timestamp < 2**53 and LOW <= low < high <= HIGH and high - low >= 1
+                    and 1 <= rows <= 1024 and 1 <= width <= 1024):
+                raise ValueError("Archive viewport is outside the supported range")
+            result = self.archive.view(timestamp, low, high, rows, width)
+        except ValueError as error:
+            return self.reply_json(400, {"error": str(error)})
+        except (OSError, sqlite3.Error):
+            return self.reply_json(503, {"error": "Spectrum archive unavailable"})
+        if result is None:
+            return self.reply_json(404, {"error": "No full-band sweeps recorded"})
+        try:
+            self.reply("application/octet-stream", result)
+        except ConnectionError:
+            # Fast scrubbing cancels superseded viewport requests.
+            pass
 
     def stream_channel(self, iq, channel_id=None):
         listening = self.receiver_state.listening
@@ -410,6 +540,7 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
                 return self.reply_json(503, {"error": str(error)})
             except ValueError as error:
                 return self.reply_json(400, {"error": str(error)})
+            self.pause_survey()
             if request and request.mode == AIRBAND_MODE:
                 sweep.focus = AIRBAND_RANGE
             state["survey_focus"] = sweep.focus
@@ -444,6 +575,7 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
                 return self.reply_json(503, {"error": str(error)})
             except ValueError as error:
                 return self.reply_json(400, {"error": str(error)})
+            self.pause_survey()
             if request and request.mode == AIRBAND_MODE:
                 sweep.focus = AIRBAND_RANGE
             state["survey_focus"] = sweep.focus
@@ -463,6 +595,7 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
         if value is not None and not sweep.band_monitor.available:
             return self.reply_json(503, {"error": "Air Band Monitor requires SciPy and the default 56 MS/s receiver setup"})
         with sweep.navigation_lock:
+            self.pause_survey()
             if value is None:
                 sweep.listening.stop_airband()
             state = sweep.band_monitor.configure(AIRBAND_PRESET if value else None)
@@ -482,6 +615,7 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
                 with sweep.navigation_lock:
                     if not isinstance(value, str) or value not in sweep.antenna_options:
                         raise ValueError
+                    self.pause_survey()
                     sweep.requested_antenna = value
                     sweep.antenna_error = None
             elif self.path == "/api/image-reject":
@@ -491,11 +625,15 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
             elif self.path == "/api/gain":
                 if sweep.snapshot["demo"] or type(value) not in (int, float) or not 0 <= value <= 76:
                     raise ValueError
-                sweep.requested_gain = value
+                with sweep.navigation_lock:
+                    self.pause_survey()
+                    sweep.requested_gain = value
             elif self.path == "/api/averages":
                 if sweep.snapshot["demo"] or type(value) is not int or not 1 <= value <= MAX_AVERAGES:
                     raise ValueError
-                sweep.requested_averages = value
+                with sweep.navigation_lock:
+                    self.pause_survey()
+                    sweep.requested_averages = value
             else:
                 if value is not None:
                     if (not isinstance(value, list) or len(value) != 2
@@ -504,6 +642,7 @@ class DashboardHandler(BookmarkAPI, BaseHTTPRequestHandler):
                         raise ValueError
                     value = tuple(value)
                 with sweep.navigation_lock:
+                    self.pause_survey()
                     sweep.focus = value
         except (ValueError, UnicodeError):
             messages = {

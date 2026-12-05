@@ -10,6 +10,22 @@ export function fetchSweep(signal) {
   return fetchJson('/api/sweep', {signal});
 }
 
+export function fetchArchiveActivity(low, high, signal) {
+  return fetchJson('/api/spectrum-archive/activity?' + new URLSearchParams({low, high}), {signal});
+}
+
+export function fetchSurvey(signal) {
+  return fetchJson('/api/survey', {signal});
+}
+
+export function fetchSurveyReport(after, signal) {
+  return fetchJson(`/api/survey/report?limit=30&after=${after}&coverage=0`, {signal});
+}
+
+export function fetchBookmark(id, signal) {
+  return fetchJson(`/api/bookmarks/${encodeURIComponent(id)}`, {signal});
+}
+
 export function fetchGainStages(signal) {
   return fetchJson('/api/gain-stages', {signal});
 }
@@ -65,6 +81,10 @@ export function writeChannelSetting(value) {
   return configureReceiver('/api/listen', value, 'Channel request failed');
 }
 
+export function writeSurvey(value) {
+  return configureReceiver('/api/survey', value, 'Survey request failed');
+}
+
 export function writeExtraChannel(settings, channel) {
   return configureReceiver(channel ? `/api/listen/channels/${channel.id}` : '/api/listen/channels',
     channel ? {settings, revision: channel.revision} : settings, 'Channel request failed');
@@ -85,7 +105,7 @@ export function controlOrbitCapture(action, {revision, orbitGeneration} = {}) {
 }
 
 /** A null result means the four-frame server cache already evicted this sweep. */
-export async function fetchDetail(frame, signal, previousNumber) {
+export async function fetchDetail(frame, signal, previousNumber, decode = decodeDetail) {
   const options = new URLSearchParams();
   if (frame.peaks) options.set('peaks', '1');
   if (frame.image_set) options.set('image', '1');
@@ -94,5 +114,7 @@ export async function fetchDetail(frame, signal, previousNumber) {
   const response = await fetch('/api/detail/' + frame.number + query, {signal});
   if (response.status === 404) return null;
   if (!response.ok) throw new Error('Spectrum detail returned HTTP ' + response.status);
-  return decodeDetail(frame, await response.arrayBuffer());
+  const buffer = await response.arrayBuffer();
+  signal.throwIfAborted();
+  return decode(frame, buffer);
 }

@@ -14,7 +14,8 @@ function pointerPosition(event, surface, isSpectrum) {
 
 const WHEEL_STEP_PIXELS = 48;
 
-export function useFrequencyGestures({view, shown, fixedSpans, previewRange, commitRange, cancelFocusDelay, tuneAt}) {
+export function useFrequencyGestures({view, shown, fixedSpans, limits = FULL_RANGE, minimum = minimumSpan(shown),
+  previewRange, commitRange, cancelFocusDelay, tuneAt}) {
   const [cursor, setCursor] = useState(null);
   const [selection, setSelection] = useState(null);
   const [panningSurface, setPanningSurface] = useState(null);
@@ -23,7 +24,7 @@ export function useFrequencyGestures({view, shown, fixedSpans, previewRange, com
   const ready = Boolean(shown?.trace.length);
 
   function boundedRange(low, high) {
-    return constrainRange(low, high, minimumSpan(shown));
+    return constrainRange(low, high, minimum, limits);
   }
 
   function commit(low, high, delay) {
@@ -32,7 +33,7 @@ export function useFrequencyGestures({view, shown, fixedSpans, previewRange, com
   }
 
   function zoom(fraction, direction) {
-    const next = stepFrequencyZoom(view, fraction, direction, minimumSpan(shown), fixedSpans);
+    const next = stepFrequencyZoom(view, fraction, direction, minimum, fixedSpans, limits);
     if (next === view) return;
     setCursor(null);
     commitRange(next, 120);
@@ -45,7 +46,7 @@ export function useFrequencyGestures({view, shown, fixedSpans, previewRange, com
     event.preventDefault();
     if (Math.abs(event.deltaX) > Math.abs(event.deltaY) && !event.ctrlKey) {
       wheelInput.current = null;
-      const [low, high] = view ?? FULL_RANGE;
+      const [low, high] = view ?? limits;
       const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? width : 1;
       const shift = (high - low) * event.deltaX * units / width;
       commit(low + shift, high + shift, 120);
@@ -64,7 +65,7 @@ export function useFrequencyGestures({view, shown, fixedSpans, previewRange, com
 
   function handleKeyDown(event) {
     if (!ready || drag.current) return;
-    const [low, high] = view ?? FULL_RANGE;
+    const [low, high] = view ?? limits;
     const shift = (high - low) / 10;
     switch (event.key) {
       case '+':
@@ -81,7 +82,7 @@ export function useFrequencyGestures({view, shown, fixedSpans, previewRange, com
         commit(low + shift, high + shift, 120);
         break;
       case 'Home':
-        commit(...FULL_RANGE);
+        commit(...limits);
         break;
       default:
         return;
@@ -115,7 +116,7 @@ export function useFrequencyGestures({view, shown, fixedSpans, previewRange, com
       if (active.selecting) {
         setSelection([active.fraction, clamp(fraction, 0, 1)]);
       } else if (active.moved) {
-        const [low, high] = active.range ?? FULL_RANGE;
+        const [low, high] = active.range ?? limits;
         const shift = -offset * (high - low);
         previewRange(boundedRange(low + shift, high + shift));
       }
@@ -132,7 +133,7 @@ export function useFrequencyGestures({view, shown, fixedSpans, previewRange, com
       if (active?.id !== event.pointerId) return;
       finishDrag();
       const point = position(event);
-      const [low, high] = active.range ?? FULL_RANGE;
+      const [low, high] = active.range ?? limits;
       if (active.selecting && Math.abs((point.fraction - active.fraction) * point.width) >= 8) {
         const end = clamp(point.fraction, 0, 1);
         const hz = part => low + part * (high - low);

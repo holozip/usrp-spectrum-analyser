@@ -125,9 +125,11 @@ class RxOverload:
 
     def clear(self):
         self.flags = None
+        self.capture_flags = None
         self.hold_until = self.next_poll = 0
 
     def rearm(self):
+        self.capture_flags = None
         if self.chain is None:
             return
         self.armed = False
@@ -161,8 +163,10 @@ class RxOverload:
             flags = self.control.read(0x2B8 + self.chain) & 0x1F
         except RuntimeError:
             self.flags = None
+            self.capture_flags = None
             self.hold_until = 0
             return
+        self.capture_flags = flags
         if flags:
             self.flags = flags
             self.hold_until = now + OVERLOAD_HOLD_SECONDS

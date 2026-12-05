@@ -1,9 +1,13 @@
 import {useMemo, useRef, useState} from 'react';
 import {PanelDivider} from './PanelDivider.jsx';
+import {DisplayHistory} from './DisplayHistory.jsx';
+import {ArchiveTimeline} from './ArchiveTimeline.jsx';
 import {SpectrumPlot} from './SpectrumPlot.jsx';
 import {Waterfall} from './Waterfall.jsx';
-import {selectSpectrumData, spectrumReadout, visibleFrequencyRange} from './spectrumData.js';
+import {FULL_RANGE, sameRange, selectSpectrumData, spectrumReadout, visibleFrequencyRange} from './spectrumData.js';
 import {useFrequencyGestures} from './useFrequencyGestures.js';
+
+const NO_CHANNELS = [];
 
 function SidebarToggle({name, label, icon, control}) {
   const {buttonRef, open, toggle, disabled, title} = control;
@@ -14,7 +18,8 @@ function SidebarToggle({name, label, icon, control}) {
   </button>;
 }
 
-function CaptureTools({toolsRef, peakHold, setPeakHold, rejected, frozen, toggleFreeze, image, bookmarkTools, channelTools}) {
+function CaptureTools({toolsRef, peakHold, setPeakHold, rejected, frozen, canFreeze, toggleFreeze,
+  reviewing, archive, viewOnly, toggleViewOnly, image, bookmarkTools, channelTools}) {
   return (
     <div className="capture-tools" id="capture-tools" ref={toolsRef} role="group" aria-label="Capture tools">
       <div className="sidebar-tools" role="group" aria-label="Side panels">
@@ -24,24 +29,26 @@ function CaptureTools({toolsRef, peakHold, setPeakHold, rejected, frozen, toggle
       </div>
       <button type="button" onClick={bookmarkTools.select}>Bookmark signal</button>
       <button
-        id="peak-hold" type="button" aria-pressed={peakHold} disabled={rejected}
+        id="peak-hold" type="button" aria-pressed={peakHold} disabled={rejected} hidden={Boolean(archive)}
         title={rejected ? 'Peak hold is available on raw traces' : 'Peak hold'}
         onClick={() => setPeakHold(!peakHold)}
       >
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19h18M4 16l4-3 4-4 3 4 5-3M10 5h5" /></svg>
         <span>Peak hold</span>
       </button>
-      <button
-        id="freeze" type="button" aria-pressed={frozen} aria-label="Freeze trace"
-        title={frozen ? 'Resume trace' : 'Freeze trace'} onClick={toggleFreeze}
+      {!archive && <button
+        id="freeze" type="button" aria-pressed={frozen} aria-label="Freeze trace" disabled={!canFreeze}
+        title={frozen ? 'Return to the live display' : 'Pause the spectrum and waterfall'} onClick={toggleFreeze}
       >
         <svg className="freeze-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5v14m6-14v14" /></svg>
         <svg className="resume-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l10 7-10 7z" /></svg>
-        <span id="freeze-label">{frozen ? 'Resume' : 'Freeze'}</span>
-      </button>
+        <span id="freeze-label">{frozen ? 'Go live' : 'Freeze'}</span>
+      </button>}
+      {!reviewing && <button type="button" aria-pressed={viewOnly} disabled={!canFreeze}
+        title="Zoom within the captured band without retuning the receiver" onClick={toggleViewOnly}>View only</button>}
       <button
         id="image-reject" type="button" aria-pressed={image.enabled} disabled={image.pending}
-        hidden={!image.available} title="Compare the normal sweep with ±5 MHz tuning shifts"
+        hidden={Boolean(archive) || !image.available} title="Compare the normal sweep with ±5 MHz tuning shifts"
         onClick={image.toggle}
       >
         Image reject
@@ -51,7 +58,8 @@ function CaptureTools({toolsRef, peakHold, setPeakHold, rejected, frozen, toggle
 }
 
 export function SpectrumPanel({
-  latest, shown, view, frozen, toggleFreeze, status, previewRange, commitRange, cancelFocusDelay, image,
+  latest, shown, view, frozen, reviewing, displayHistory, toggleFreeze, status, previewRange, commitRange, cancelFocusDelay, image,
+  captureBounds, viewOnly, toggleViewOnly, archive, openArchive, setArchiveHeight, minimum,
   bookmarks, bookmarkTools, bookmarkActions, bookmarkSelection, channel, channelTools, bandMonitor,
   bandTimeline, playingBandClip, replayBandClip,
 }) {
@@ -61,13 +69,14 @@ export function SpectrumPanel({
   const [share, setShare] = useState(null);
   const [peakHold, setPeakHold] = useState(true);
   const [source, setSource] = useState('rejected');
-  const channels = channel?.channels ?? [];
-  const gestures = useFrequencyGestures({view, shown, fixedSpans: latest?.fixed_tuning_spans_hz,
-    previewRange, commitRange, cancelFocusDelay, tuneAt: channel?.tuneAt});
+  const channels = channel?.channels ?? NO_CHANNELS;
+  const gestures = useFrequencyGestures({view, shown, limits: captureBounds ?? FULL_RANGE, minimum,
+    fixedSpans: captureBounds ? undefined : latest?.fixed_tuning_spans_hz,
+    previewRange, commitRange, cancelFocusDelay, tuneAt: captureBounds ? undefined : channel?.tuneAt});
   const waitingForImage = !shown?.imageSet && !frozen && !shown?.continuous && image.enabled;
   const data = useMemo(() => selectSpectrumData(shown, view, source, waitingForImage, peakHold),
     [shown, view, source, waitingForImage, peakHold]);
-  const [bandStart, bandEnd] = (bandMonitor?.enabled && bandMonitor.range_hz) || [];
+  const [bandStart, bandEnd] = (!reviewing && bandMonitor?.enabled && bandMonitor.range_hz) || [];
   const bandStatus = bandMonitor?.error ? 'Capture unavailable' : !bandMonitor?.receiving ? 'Waiting for capture'
     : bandMonitor.calibrating ? 'Calibrating' : null;
   const monitored = useMemo(() => {
@@ -98,13 +107,18 @@ export function SpectrumPanel({
           <option value="B">Raw B</option>
           <option value="C">Raw C</option>
         </select>
-        <span id="reading">{spectrumReadout(data, view, gestures.cursor)}</span>
+        {captureBounds && <button className="captured-band" type="button" title="Show the entire captured frequency band"
+          disabled={sameRange(view ?? FULL_RANGE, captureBounds)} onClick={() => commitRange(null)}>Captured band</button>}
+        <span id="reading">{spectrumReadout(data, view ?? captureBounds, gestures.cursor)}</span>
       </div>
       <progress id="progress" max={1} value={latest?.progress ?? 0} aria-label="Current sweep progress" />
+      {archive ? <ArchiveTimeline {...archive} /> : <DisplayHistory history={displayHistory} frozen={frozen} openArchive={openArchive} />}
       <div id="capture-window" ref={plotWindow}>
         <CaptureTools
           toolsRef={tools} peakHold={peakHold} setPeakHold={setPeakHold} rejected={data.rejected}
-          frozen={frozen} toggleFreeze={toggleFreeze} image={{...image, toggle: toggleImage}} bookmarkTools={bookmarkTools}
+          frozen={frozen} canFreeze={Boolean(displayHistory.newest)} toggleFreeze={toggleFreeze}
+          reviewing={reviewing} archive={archive} viewOnly={viewOnly} toggleViewOnly={toggleViewOnly}
+          image={{...image, toggle: toggleImage}} bookmarkTools={bookmarkTools}
           channelTools={channelTools}
         />
         <SpectrumPlot toolsRef={tools} data={data} view={view} gestures={gestures}
@@ -114,7 +128,10 @@ export function SpectrumPanel({
           replayBandClip={replayBandClip} />
       </div>
       <PanelDivider panel={panel} plotWindow={plotWindow} setShare={setShare} />
-      <Waterfall shown={shown} data={data} view={view} frozen={frozen} gestures={gestures}
+      <Waterfall shown={shown} data={data} view={view} frozen={frozen} reviewing={reviewing}
+        viewOnly={viewOnly} archive={archive} setArchiveHeight={setArchiveHeight}
+        waitingForChannel={!frozen && shown?.listen?.revision !== latest?.listen?.revision}
+        displayHistory={displayHistory} gestures={gestures}
         channel={channels} tuning={bookmarkSelection ? null : channel} monitored={monitored} />
     </section>
   );

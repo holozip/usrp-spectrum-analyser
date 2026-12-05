@@ -11,6 +11,8 @@ from .dashboard_http import DashboardHandler
 from .demodulators.dab import available as dab_available, warmup as dab_warmup
 from .demodulators.pager import find_multimon
 from .receiver import DEFAULT_AVERAGES, MAX_AVERAGES, MAX_RATE, RX_ANTENNAS, RX_PORTS
+from .spectrum_archive import SpectrumArchive
+from .survey import Survey
 from .sweep import Sweep
 from .transcription import WhisperTranscriber
 
@@ -40,6 +42,10 @@ def main():
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--bookmarks-file", default=default_bookmark_path(),
                         help="bookmark SQLite file (default: %(default)s); :memory: for an isolated demo")
+    parser.add_argument("--spectrum-archive", type=Path, metavar="DIRECTORY",
+                        help="record native full-band sweep bins to this directory")
+    parser.add_argument("--history-hours", type=int, choices=(12, 24), default=24)
+    parser.add_argument("--history-max-gib", type=int, default=256, help="archive size limit (default: %(default)s GiB)")
     args = parser.parse_args()
     if not 4 <= args.rate <= MAX_RATE:
         parser.error(f"--rate must be between 4 and {MAX_RATE} MS/s")
@@ -47,6 +53,8 @@ def main():
         parser.error("--gain must be between 0 and 76 dB")
     if not 1 <= args.averages <= MAX_AVERAGES:
         parser.error(f"--averages must be between 1 and {MAX_AVERAGES}")
+    if args.history_max_gib < 1:
+        parser.error("--history-max-gib must be at least 1")
     if args.antenna in RX_PORTS:
         args.antenna = f"A:{args.antenna}"
     if args.fpga_band_sweep:
@@ -76,16 +84,25 @@ def main():
 
     try:
         bookmarks = BookmarkStore(args.bookmarks_file)
+        survey = Survey(bookmarks)
     except (OSError, ValueError, sqlite3.Error) as error:
         parser.error(f"cannot open bookmark storage: {error}")
+    archive = None
     try:
+        if args.spectrum_archive is not None:
+            try:
+                archive = SpectrumArchive(args.spectrum_archive, args.history_hours, args.history_max_gib * (1 << 30))
+            except (OSError, sqlite3.Error) as error:
+                parser.error(f"cannot open spectrum archive: {error}")
         with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
             if dab_available():
                 dab_warmup()
             sweep = Sweep(args, WhisperTranscriber.discover(REPO_ROOT / "build/transcription"),
-                          paging_binary=find_multimon(REPO_ROOT / "build/paging/bin/multimon-ng"))
+                          paging_binary=find_multimon(REPO_ROOT / "build/paging/bin/multimon-ng"), survey=survey, archive=archive)
             Handler.bookmark_store = bookmarks
             Handler.receiver_state = sweep
+            Handler.survey = survey
+            Handler.archive = archive
             stopping = False
 
             def stop_server(_signum, _frame):
@@ -102,8 +119,11 @@ def main():
                 pass
             finally:
                 try:
+                    survey.pause("Receiver stopped")
                     sweep.listening.orbit_recording.stop(wait=True)
                 finally:
                     signal.signal(signal.SIGTERM, previous_sigterm)
     finally:
+        if archive is not None:
+            archive.close()
         bookmarks.close()

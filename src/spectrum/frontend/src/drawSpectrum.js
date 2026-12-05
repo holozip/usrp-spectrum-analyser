@@ -8,7 +8,7 @@ function drawLine(context, x1, y1, x2, y2, color) {
   context.stroke();
 }
 
-export function drawSpectrum(canvas, layout, data, view, power, cursor, selection, channel, monitored) {
+export function drawSpectrum(canvas, layout, data, view, power, channel, monitored) {
   const {width, height, scale, top} = layout;
   const {low, high, dataLow, dataHigh, values, peaks, rejected} = data;
   const {low: powerLow, span: powerSpan} = power;
@@ -109,14 +109,5 @@ export function drawSpectrum(canvas, layout, data, view, power, cursor, selectio
     if (peaks) drawTrace(peaks, '#f6b76baa');
     drawTrace(values, rejected ? '#a9bcff' : '#66dec5');
     context.restore();
-  }
-
-  if (selection) {
-    const [start, end] = selection.map(x);
-    context.fillStyle = '#66dec533';
-    context.fillRect(Math.min(start, end), top, Math.abs(end - start), plotHeight);
-  }
-  if (cursor !== null && cursor >= 0 && cursor <= 1 && values.length) {
-    drawLine(context, x(cursor), top, x(cursor), bottom, '#c1d2d5');
   }
 }

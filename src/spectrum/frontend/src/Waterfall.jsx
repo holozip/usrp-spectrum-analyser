@@ -1,6 +1,6 @@
 import {useLayoutEffect, useRef, useState} from 'react';
-import {useChartWheel, watchPixelRatio} from './chartEvents.js';
-import {clamp, channelPassbands} from './spectrumData.js';
+import {useChartWheel, verticalWheelPixels, watchPixelRatio} from './chartEvents.js';
+import {clamp, channelPassbands, sameRange} from './spectrumData.js';
 import {createWaterfallCanvas} from './waterfallCanvas.js';
 import {ChannelMarkers} from './ChannelMarkers.jsx';
 
@@ -62,7 +62,8 @@ function ColorRange({limits, setLimits, autoRange, toggleAutoRange, canAutoRange
   );
 }
 
-export function Waterfall({shown, data, view, frozen, gestures, channel, tuning, monitored}) {
+export function Waterfall({shown, data, view, frozen, reviewing, viewOnly, archive, setArchiveHeight, waitingForChannel, displayHistory,
+  gestures, channel, tuning, monitored}) {
   const canvas = useRef(null);
   const rows = useRef(null);
   const renderer = useRef(null);
@@ -73,7 +74,16 @@ export function Waterfall({shown, data, view, frozen, gestures, channel, tuning,
   const [size, setSize] = useState({width: 0, height: 0});
   const [low, high] = limits;
   const passbands = channelPassbands(channel, data.low, data.high);
-  const rangeKey = [data.low, data.high, data.dataLow, data.dataHigh, data.leg,
+  const {get, load, oldest, selected, visible} = displayHistory;
+  const step = archive?.step ?? displayHistory.step;
+  const archiveMode = Boolean(archive);
+  const raster = archive?.waterfall;
+  // Band Monitor pins acquisition while the user moves the displayed window.
+  const captureFocus = monitored && shown?.continuous ? [monitored.start, monitored.end] : view;
+  const captureId = data.values.length && (frozen || viewOnly || sameRange(shown?.capture_focus, captureFocus))
+    ? selected?.id : undefined;
+  const oldestId = oldest?.id;
+  const rangeKey = [data.low, data.high, data.dataLow, data.dataHigh, data.leg, reviewing,
     ...channel.map(settings => settings.frequency_hz)].join('/');
 
   useLayoutEffect(() => {
@@ -82,6 +92,7 @@ export function Waterfall({shown, data, view, frozen, gestures, channel, tuning,
     renderer.current = drawing;
     function resize() {
       drawing.resize();
+      setArchiveHeight?.(Math.min(1024, canvas.current.height));
       const {clientWidth: width, clientHeight: height} = container;
       setSize(previous => previous.width === width && previous.height === height ? previous : {width, height});
     }
@@ -92,26 +103,29 @@ export function Waterfall({shown, data, view, frozen, gestures, channel, tuning,
     return () => {
       observer.disconnect();
       stopWatching();
+      drawing.stopPainting();
       renderer.current = null;
     };
-  }, []);
+  }, [setArchiveHeight]);
 
   useLayoutEffect(() => {
     renderer.current.setLimits(low, high);
-  }, [low, high]);
+  }, [low, high, setArchiveHeight]);
 
   useLayoutEffect(() => {
-    // Band Monitor pins acquisition while the user moves the displayed window.
-    const captureFocus = monitored && shown?.continuous ? [monitored.start, monitored.end] : view;
     const drawing = renderer.current;
-    const receivedSignal = drawing.addCapture(shown, data, captureFocus, frozen);
+    const entry = reviewing ? visible : get(captureId);
+    const trace = shown?.imageSet?.[data.leg] ?? shown;
+    const levels = reviewing ? null : trace?.waterfallLevels ?? trace?.levels;
+    const receivedSignal = archiveMode ? drawing.showArchive(raster, data.low, data.high)
+      : drawing.showCapture(entry, get, load, oldestId, data, reviewing, levels);
     if (!autoRange) {
       fittedRange.current = null;
       return;
     }
 
     // Fit the existing row when enabled, then wait for a valid new row after each change.
-    if (fittedRange.current === rangeKey || (fittedRange.current !== null && !receivedSignal)) return;
+    if (fittedRange.current === rangeKey || (fittedRange.current !== null && (!receivedSignal || waitingForChannel))) return;
     const signal = drawing.signalLevels();
     if (!signal) return;
     const {noiseFloor, peak} = signal;
@@ -119,20 +133,31 @@ export function Waterfall({shown, data, view, frozen, gestures, channel, tuning,
     const top = clamp(Math.ceil(peak + AUTO_HEADROOM), bottom + MIN_AUTO_SPAN, MAX_COLOR);
     setLimits([bottom, top]);
     fittedRange.current = rangeKey;
-  }, [shown, data, view, frozen, monitored, autoRange, rangeKey]);
+  }, [visible, captureId, get, load, oldestId, data, shown, frozen, reviewing, archiveMode, raster,
+    autoRange, rangeKey, waitingForChannel, setArchiveHeight]);
 
   function setManualLimits(nextLimits) {
     setAutoRange(false);
     setLimits(nextLimits);
   }
 
-  useChartWheel(canvas, event => gestures.wheel(event, false));
+  useChartWheel(canvas, event => {
+    const delta = verticalWheelPixels(event);
+    if (frozen && !event.ctrlKey && delta && Math.abs(event.deltaY) >= Math.abs(event.deltaX)) {
+      event.preventDefault();
+      step(-Math.sign(delta) * Math.max(1, Math.round(Math.abs(delta) / 24)));
+    } else {
+      gestures.wheel(event, false);
+    }
+  });
+  const canvasGestures = gestures.surfaceHandlers('waterfall');
 
   return (
     <div id="waterfall-panel">
       <div id="waterfall-label">
-        <span title={shown?.waterfall_peaks ? 'Each row shows the strongest power measured between updates' : undefined}>
-          Waterfall · newest at top
+        <span title={frozen ? 'Scroll to move through history. Hold Ctrl while scrolling to zoom.'
+          : shown?.waterfall_peaks ? 'Each row shows the strongest power measured between updates' : undefined}>
+          {frozen ? 'Waterfall · selected time at top' : 'Waterfall · newest at top'}
         </span>
         <ColorRange limits={limits} setLimits={setManualLimits} autoRange={autoRange}
           toggleAutoRange={() => setAutoRange(!autoRange)} canAutoRange={canAutoRange} />
@@ -141,9 +166,19 @@ export function Waterfall({shown, data, view, frozen, gestures, channel, tuning,
         <canvas
           id="waterfall" ref={canvas} width={1024} height={160} role="img" tabIndex={0}
           aria-label="History of received power across the frequencies shown in the spectrum plot"
-          aria-describedby={monitored ? 'frequency-keys band-monitor-range-label' : 'frequency-keys'}
-          {...gestures.surfaceHandlers('waterfall')}
+          aria-describedby={['frequency-keys', monitored && 'band-monitor-range-label', frozen && 'waterfall-history-keys']
+            .filter(Boolean).join(' ')}
+          {...canvasGestures}
+          onKeyDown={event => {
+            if (frozen && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+              event.preventDefault();
+              step(event.key === 'ArrowDown' ? -1 : 1);
+            } else {
+              canvasGestures.onKeyDown(event);
+            }
+          }}
         />
+        <span id="waterfall-history-keys" hidden>Down arrow for an older capture, up arrow for a newer capture.</span>
         {monitored && <div className="band-monitor-waterfall-range" aria-hidden="true"
           data-start-edge={monitored.startVisible} data-end-edge={monitored.endVisible} data-pending={Boolean(monitored.status)}
           style={{left: `${100 * monitored.visible[0]}%`, width: `${100 * (monitored.visible[1] - monitored.visible[0])}%`}} />}

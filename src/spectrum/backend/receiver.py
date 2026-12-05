@@ -137,11 +137,22 @@ class Receiver:
     def tune(self, center):
         if self.overload is not None:
             self.overload.observe(force=True)
-        self.radio.set_rx_freq(self.uhd.types.TuneRequest(float(center)), self.channel)
+        result = self.radio.set_rx_freq(self.uhd.types.TuneRequest(float(center)), self.channel)
         actual = self.radio.get_rx_freq(self.channel)
+        self.tune_frequencies = result.actual_rf_freq, result.actual_dsp_freq
         if self.overload is not None:
             self.overload.rearm()
         return actual
+
+    def wait_for_lo(self):
+        if "lo_locked" not in self.radio.get_rx_sensor_names(self.channel):
+            time.sleep(0.05)
+            return
+        deadline = time.monotonic() + 0.25
+        while not self.radio.get_rx_sensor("lo_locked", self.channel).to_bool():
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Survey retune did not lock")
+            time.sleep(0.005)
 
     def measure(self, center, offsets):
         actual_center = self.tune(center)
@@ -196,11 +207,18 @@ class Demo:
         self.bandwidth = min(rate, MAX_RATE * 1e6)
         self.random = np.random.default_rng()
 
-    def measure(self, center, offsets):
+    def measure(self, center, offsets, *, survey=False):
         frequency = center + offsets
         power = 10 ** (self.random.normal(-93, 2, frequency.size) / 10)
-        for signal, width, level in [(DEMO_FM[0][0], 85e3, -48), (DEMO_STEREO_HZ, 90e3, -44), (450e6, 0.6e6, -53),
+        fm_width = 35e3 if survey else 85e3
+        for signal, width, level in [(DEMO_FM[0][0], fm_width, -48), (DEMO_STEREO_HZ, fm_width + 5e3, -44), (450e6, 0.6e6, -53),
                                      (945e6, 6e6, -60), (1.8e9, 15e6, -63),
                                      (2.44e9, 11e6, -48), (5.19e9, 14e6, -56), (433.92e6, 4500, -48)]:
-            power += 10 ** (level / 10) * np.exp(-0.5 * ((frequency - signal) / width) ** 2)
+            offset = (frequency - signal) / width
+            # The survey fixtures include bounded occupied channels rather than
+            # the long Gaussian skirts used as a visual overview in the demo.
+            shape = np.exp(-0.5 * (2.6 * offset) ** 12) if survey and width >= 0.6e6 else np.exp(-0.5 * offset ** 2)
+            power += 10 ** (level / 10) * shape
+            if survey and signal == DEMO_STEREO_HZ:
+                power += 10 ** ((level - 25) / 10) * np.exp(-0.5 * ((frequency - (2 * center - signal)) / width) ** 2)
         return frequency, power

@@ -129,14 +129,15 @@ export function SpectrumPlot({
 
   const {cursor, selection} = gestures;
   useLayoutEffect(() => {
-    drawSpectrum(plot.current, layout, data, view, power, cursor, selection, channel, monitored);
-  }, [layout, data, view, power, cursor, selection, channel, monitored]);
+    drawSpectrum(plot.current, layout, data, view, power, channel, monitored);
+  }, [layout, data, view, power, channel, monitored]);
 
   useChartWheel(plot, event => {if (!bookmarkSelection) gestures.wheel(event, true);});
   const markerTop = layout.top + (monitored ? 42 : 5);
   const markerBottom = monitored ? 66 : 34;
   const fine = data.high - data.low < 20e6;
   const band = view ? frequencyLabel(data.low, fine) + ' to ' + frequencyLabel(data.high, fine) : '70 MHz to 6 GHz';
+  const showCursor = cursor !== null && cursor >= 0 && cursor <= 1 && data.values.length > 0;
   return (
     <>
       <canvas
@@ -150,6 +151,12 @@ export function SpectrumPlot({
           if (event.key === 'Escape') bookmarkSelection.cancel();
         }} : gestures.surfaceHandlers('spectrum'))}
       />
+      {(selection || showCursor) && <div className="spectrum-pointer" aria-hidden="true"
+        style={{top: layout.top, left: LEFT_MARGIN, right: RIGHT_MARGIN}}>
+        {selection && <div className="spectrum-selection" style={{left: `${100 * Math.min(...selection)}%`,
+          width: `${100 * Math.abs(selection[0] - selection[1])}%`}} />}
+        {showCursor && <div className="spectrum-cursor" style={{left: `${100 * cursor}%`}} />}
+      </div>}
       <PowerAxis layout={layout} power={power} setPower={setPower} clearCursor={() => gestures.setCursor(null)} />
       {monitored && <div className="band-monitor-plot-label" style={{
         top: layout.top + 7, left: LEFT_MARGIN, right: RIGHT_MARGIN,

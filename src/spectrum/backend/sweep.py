@@ -1,4 +1,5 @@
 """Background spectrum acquisition, trace publication and channel sample taps."""
+import sqlite3
 import threading
 import time
 from collections import defaultdict, deque
@@ -48,8 +49,10 @@ class RecentPeaks:
 
 
 class Sweep:
-    def __init__(self, args, transcriber=None, paging_binary=None):
+    def __init__(self, args, transcriber=None, paging_binary=None, survey=None, archive=None):
         self.args = args
+        self.survey = survey
+        self.archive = archive
         self.band_monitor = BandMonitor(
             args.demo or getattr(args, "rate", FIXED_TUNING_RATE / 1e6) * 1e6 == FIXED_TUNING_RATE, transcriber,
         )
@@ -96,6 +99,12 @@ class Sweep:
         session = self.band_monitor.session
         focus, changed_at = self._focus_state
         return (AIRBAND_RANGE if session is not None else focus), changed_at, session
+
+    def survey_settings(self):
+        return {"antenna": self.requested_antenna, "gain": self.requested_gain,
+                "averages": self.requested_averages, "demo": self.args.demo,
+                "rate_msps": self.args.rate, "paired": self.args.hop_plan == "paired",
+                "fpga": bool(self.args.fpga_band_sweep), "gain_table": self.args.gain_table}
 
     def configure_orbit_peer(self, frequency_hz):
         with self.navigation_lock:
@@ -168,6 +177,18 @@ class Sweep:
                         self.recent_peaks = RecentPeaks()
                         self.shifted_peaks.clear()
                     self.capture_averages = averages
+                if self.survey is not None and self.survey.token is not None:
+                    token = self.survey.token
+                    if (gain, antenna, averages) != (self.requested_gain, self.requested_antenna, self.requested_averages):
+                        continue
+                    if not self.args.demo:
+                        if rf.base_clock != rf.master_clock:
+                            receiver.change_clock(rf.base_clock, rf.rate)
+                        rf.set_stream_rate(rf.rate)
+                        self.capture_bandwidth = rf.stream_bandwidth
+                        self.master_clock = rf.master_clock
+                    self.survey.step(receiver, paired, averages, token)
+                    continue
                 target = self.acquisition_target()
                 focus, changed_at, band_session = target
                 if focus is None and self.recent_peaks.region is not None:
@@ -219,6 +240,11 @@ class Sweep:
                 else:
                     self.continuous(receiver, focus, plan, gain, averages, antenna, band_session)
             except Exception as error:
+                if self.survey is not None and self.survey.token is not None:
+                    try:
+                        self.survey.pause(f"Survey measurement failed: {error}")
+                    except sqlite3.Error:
+                        self.survey.token = None
                 self.listening.interrupt()
                 self.snapshot = dict(self.snapshot, error=str(error), progress=0, rx_overload=None)
                 receiver = None
@@ -238,6 +264,8 @@ class Sweep:
         started = time.perf_counter()
         bins = np.full(detail_count, -np.inf, dtype=np.float32)
         for index, center in enumerate(centers):
+            if self.survey is not None and self.survey.token is not None:
+                return False
             if self.requested_antenna != self.capture_antenna:
                 return False
             frequency, power = receiver.measure(center, offsets)
@@ -291,6 +319,8 @@ class Sweep:
         airband = DemoAirband(rate, count, receiver.random) if band_session is not None else None
         with self.band_monitor.tap(capture, band_session) as band, ChannelTap(self.listening, capture, band) as tap:
             while True:
+                if self.survey is not None and self.survey.token is not None:
+                    break
                 requested_focus, _, requested_session = self.acquisition_target()
                 if requested_focus != focus or requested_session != band_session:
                     break
@@ -364,6 +394,8 @@ class Sweep:
             try:
                 while (self.requested_antenna == antenna and self.requested_gain == gain
                        and self.requested_averages == averages):
+                    if self.survey is not None and self.survey.token is not None:
+                        break
                     requested_focus, changed_at, requested_session = self.acquisition_target()
                     if requested_session != band_session:
                         break
@@ -420,3 +452,5 @@ class Sweep:
 
         self.recent_details.append(frame)
         self.snapshot = frame
+        if self.archive is not None:
+            self.archive.submit(frame)

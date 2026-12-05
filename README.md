@@ -38,11 +38,15 @@ Vivado is needed only to rebuild the image. To install a system-wide copy, run `
 ## Inspect a signal
 
 - Scroll over the spectrum or waterfall to step through rounded bandwidths around the pointer, including each receiver rate threshold. Drag to pan, or hold **Shift** while dragging to select an exact range. **Full spectrum** returns to 70 MHz–6 GHz.
+- Turn on **View only** in the plot toolbox to zoom and pan both charts while the receiver continues capturing its wide band. Select **Captured band** or press **Home** on either chart to zoom back out. Historical views use the same controls and keep your zoom as you step through captures covering that frequency range. The bin-width readout shows the available detail at the current zoom.
 - With keyboard focus on either chart, use **+** or **−** to zoom, **←** or **→** to pan, and **Home** for the full spectrum. On the power axis, use **+** or **−** to scale, **↑** or **↓** to pan, and **Home** to reset.
 - On the left dBFS axis, drag to pan vertically, scroll to scale around the pointer, or double-click to reset to −120 through 0 dBFS.
 - Drag the divider to resize both panels, or focus it and use **↑**, **↓**, **Home**, or **End**. A taller waterfall shows more history at one device pixel per row.
 - With the default live settings, a span of 56 MHz or less uses continuous capture. Narrow views avoid DC and filter roll-off where possible. The full-width view includes both regions, where power readings can be less reliable.
-- Hover to read frequency and the displayed bin width. The plot toolbox contains **Peak hold** and **Freeze trace**. Freezing pauses the display while the receiver keeps collecting samples. Use **Peak hold** to show or hide the amber trace, which retains recent peaks for roughly 200–400 ms. The waterfall shows frequency horizontally and recent sweeps vertically, with the newest row at the top.
+- Hover to read frequency and the displayed bin width. Use **Peak hold** to show or hide the amber trace, which retains recent peaks for roughly 200–400 ms. The waterfall shows frequency horizontally and recent sweeps vertically, with the newest row at the top.
+- Select **Freeze** to pause both plots while the receiver keeps collecting. Drag or scroll **Display history** to review a capture, or use the arrow keys on the slider to step one capture at a time. While paused you can also scroll the waterfall to move through time. The capture at the top of the waterfall is the one shown in the spectrum. Select **Go live** to return to the newest capture.
+- The browser keeps up to ten minutes of display history per open dashboard. Each archived trace retains up to 2,048 frequency bins at 1 dB resolution, including waterfall peaks where available. IndexedDB stores older captures in 32-capture blocks. At 25 updates per second, a continuous capture with three traces uses about 88 MiB of packed storage over ten minutes. The archive caps packed data at 96 MiB, plus browser storage overhead. The cache holds about 3 MiB of packed continuous data, with up to 8 MiB for captures with more traces, plus the timeline index and canvas. The selected capture loads first, then the waterfall reads the older blocks it needs for the visible rows. Reloading or closing resets the timeline. If IndexedDB is unavailable, **Display history** shows the duration retained by its shorter in-memory buffer.
+- The live waterfall uses finer captured bins when zoomed in and keeps up to 8 MiB of recent waterfall detail in memory for zooming, freezing, and scrolling. Use **Browse archive** for native bins from older full-band sweeps.
 - Turn on **Auto range** to fit the waterfall color scale to the noise floor and strongest peak, and refit it after zooming, panning, or retuning. Turn it off to keep the current limits. Dragging either handle switches to manual control. Color changes apply across the visible history.
 - **Image reject** displays the lowest reading at each frequency across three sweeps. It uses the normal plan and two plans shifted by up to +5 and −5 MHz. Choose **Raw A**, **Raw B**, or **Raw C** to inspect unmodified data, including bursts seen in only one sweep. Images that land at the same frequency in all three sweeps can remain visible.
 - The default sweep uses 56 MS/s, 56 MHz analog bandwidth, and a 16,384-point FFT with 3.42 kHz spacing. The finest stitched display bins are 3.77 kHz. Fixed tuning uses the lowest row that covers the view. The receiver switches clocks once the focus has settled for 250 ms, briefly pausing RX. At 8 MHz or less, it decimates from a 56 MHz clock. FFT spacing is at most 427 Hz at spans of 2 MHz or less and about 214 Hz at 500 kHz or less.
@@ -63,6 +67,14 @@ Vivado is needed only to rebuild the image. To install a system-wide copy, run `
 | 1.3 | 56 | 4.667 |
 | 1.1 | 56 | 4 |
 | 1 | 56 | 3.5 |
+
+## Record the full spectrum
+
+Start the receiver with `--spectrum-archive /path/to/dedicated/archive --history-hours 24 --history-max-gib 256` in addition to the usual flags. Use **Full spectrum** for acquisition and **View only** to inspect a narrower frequency range while it records. The archive contains the raw power of every bin published by each completed 70 MHz–6 GHz sweep, plus two coarser levels for wide views. Power is stored at 1 dB resolution. A complete sweep occupies about 1.60 MiB, or about 135 GiB per 24 hours at one sweep per second. Retention uses the earlier of the age and size limits. Focused captures and receiver interruptions leave gaps in this full-band archive.
+
+Select **Browse archive** to review recorded sweeps, including after a dashboard reload or receiver restart. Use the time-scale selector, drag the time slider, or enter a local date and time. Arrow keys step through sweeps, **Page Up/Down** jumps a visible time window, and **Ctrl-scroll** over the timeline changes its scale. Zoom or pan frequency independently in the charts. The server serves the requested frequency slice and the visible waterfall rows. **Go live** returns to the receiver display.
+
+The **24-hour activity** strip follows the frequency range shown in the charts. Each minute shows the strongest power rise between adjacent sweeps in that band. Click a peak to open the sweep that produced it, or focus the strip and use **Left/Right** to jump between peaks. Quiet recorded minutes appear as a thin line and gaps are blank. The receiver indexes existing recordings in the background and adds newly completed minutes as it records. The activity index uses up to about 6.75 GiB per day and counts toward the archive disk limit.
 
 ## Select a channel
 
@@ -159,6 +171,20 @@ those interaction ideas for annotation, not Gqrx demodulation or file-format
 compatibility. Existing bookmark databases retain their records when the
 new fields are added.
 
+## Autonomous spectrum survey
+
+Open **Survey** in the receiver toolbar and choose a frequency range. Start with
+the default review mode to inspect candidate evidence, or enable automatic
+bookmarks for verified RF signals. The survey checks signals one at a time with
+physical LO retunes and reports detected mirrors, verified frequencies and
+unresolved observations. Verified results can run a decoder trial, save a
+bookmark, or open a saved channel once the survey is paused or complete.
+
+Survey progress is stored alongside bookmarks and can be resumed after a
+restart. Manual tuning, gain, antenna or channel changes pause the survey.
+[Survey API and coverage report](docs/api.md#autonomous-survey) ·
+[Codex survey skill](skills/b210-survey/SKILL.md)
+
 ## Receiver options
 
 - The default paired plan uses 208 hops at 56 MS/s. Use `--hop-plan uniform` to select the 311-hop plan. [Measured performance](docs/firmware-build.md#measured-performance)
@@ -199,8 +225,8 @@ Set `SPECTRUM_BROWSER_PATH` when running the browser tests to use a compatible l
 
 - [src/spectrum/frontend](src/spectrum/frontend) contains the React dashboard and its tests. [src/spectrum/backend](src/spectrum/backend) contains the Python receiver service and its tests. [src/firmware](src/firmware) contains the FPGA project.
 - [main.jsx](src/spectrum/frontend/src/main.jsx) mounts React and offers a reload if rendering fails. [Dashboard.jsx](src/spectrum/frontend/src/Dashboard.jsx) assembles the page, owns the visible frequency range, and connects the controls to the receiver.
-- [useSweep.js](src/spectrum/frontend/src/useSweep.js) polls for sweep metadata and reads the matching binary payload through [receiverApi.js](src/spectrum/frontend/src/receiverApi.js). [spectrumData.js](src/spectrum/frontend/src/spectrumData.js) decodes detail bins and picks the display resolution. The hook tracks the latest capture separately from the displayed frame so freeze can hold the display while capture continues.
-- [SpectrumPanel.jsx](src/spectrum/frontend/src/SpectrumPanel.jsx) owns the trace source and peak toggle. Its chart components handle pointer and keyboard input, then draw to canvas. The waterfall keeps its color range in React and its per-row power history in [waterfallCanvas.js](src/spectrum/frontend/src/waterfallCanvas.js).
+- [useSweep.js](src/spectrum/frontend/src/useSweep.js) polls for sweep metadata and reads the matching binary payload through [receiverApi.js](src/spectrum/frontend/src/receiverApi.js). [spectrumData.js](src/spectrum/frontend/src/spectrumData.js) decodes detail bins and picks the display resolution. [sweepHistory.js](src/spectrum/frontend/src/sweepHistory.js) indexes and caches the rolling history used by both plots. [sweepHistoryStorage.js](src/spectrum/frontend/src/sweepHistoryStorage.js) handles IndexedDB reads and writes.
+- [SpectrumPanel.jsx](src/spectrum/frontend/src/SpectrumPanel.jsx) owns the trace source and peak toggle. Its chart components handle pointer and keyboard input, then draw to canvas. [waterfallCanvas.js](src/spectrum/frontend/src/waterfallCanvas.js) projects the retained power readings onto the visible frequency range and applies the selected colors.
 - [ChannelPanel.jsx](src/spectrum/frontend/src/ChannelPanel.jsx) renders the tuning controls and channel output, with stereo and RDS readings in [BroadcastDetails.jsx](src/spectrum/frontend/src/BroadcastDetails.jsx). [useChannelReceiver.js](src/spectrum/frontend/src/useChannelReceiver.js) manages channel edits and audio playback. [channelSettings.js](src/spectrum/frontend/src/channelSettings.js) defines the mode presets, converts form values and checks whether the channel fits the capture.
 - Add a capture tool in [SpectrumPanel.jsx](src/spectrum/frontend/src/SpectrumPanel.jsx) or a receiver setting in [ReceiverControls.jsx](src/spectrum/frontend/src/ReceiverControls.jsx), where gain and averaging drafts are kept. Edit [dashboard.css](src/spectrum/frontend/src/dashboard.css) for layout and controls, or the chart renderers for colors and axes inside canvas.
 - [backend/server.py](src/spectrum/backend/server.py) configures and starts the receiver service. Make API changes in [receiverApi.js](src/spectrum/frontend/src/receiverApi.js) and the corresponding handlers in [dashboard_http.py](src/spectrum/backend/dashboard_http.py). [sweep.py](src/spectrum/backend/sweep.py) runs acquisition and publishes frames using the capture geometry in [sweep_plan.py](src/spectrum/backend/sweep_plan.py) and the live or demo capture in [receiver.py](src/spectrum/backend/receiver.py).

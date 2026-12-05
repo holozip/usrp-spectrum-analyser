@@ -34,3 +34,11 @@ test('zoom snaps an arbitrary range without moving past the receiver band or min
   assert.equal(stepFrequencyZoom(minimum, 0, -1, 3_100.8), minimum);
   assert.equal(stepFrequencyZoom([low, low + 5e9], 0, 1, 2_000), null);
 });
+
+test('inspection zoom is bounded by the capture and can restore its full band', () => {
+  const capture = [100e6, 156e6];
+  const narrow = stepFrequencyZoom(capture, 1, -1, 30_000, [], capture);
+  assert.deepEqual(narrow, [106e6, 156e6]);
+  assert.deepEqual(stepFrequencyZoom(narrow, 1, 1, 30_000, [], capture), capture);
+  assert.equal(stepFrequencyZoom(capture, 0.5, 1, 30_000, [], capture), capture);
+});

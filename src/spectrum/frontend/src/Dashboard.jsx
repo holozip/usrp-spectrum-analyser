@@ -1,21 +1,23 @@
-import {lazy, Suspense, useEffect, useEffectEvent, useRef, useState} from 'react';
+import {lazy, Suspense, useEffect, useEffectEvent, useMemo, useRef, useState} from 'react';
 import {BookmarkPanel} from './BookmarkPanel.jsx';
 import {antennaLabel, ReceiverControls} from './ReceiverControls.jsx';
 import {useReceiverSetting} from './useReceiverSetting.js';
 import {SpectrumPanel} from './SpectrumPanel.jsx';
-import {AIRBAND_MODE, channelEdges, constrainRange, FULL_RANGE, sameRange} from './spectrumData.js';
+import {AIRBAND_MODE, channelEdges, clamp, constrainRange, FULL_RANGE, minimumSpan, sameRange} from './spectrumData.js';
 import {useFocusRequest} from './useFocusRequest.js';
 import {useSweep} from './useSweep.js';
+import {useArchiveBounds, useArchiveView} from './useSpectrumArchive.js';
 import {useBookmarks} from './useBookmarks.js';
 import {observeBookmarkNavigation} from './bookmarkNavigation.js';
 import {newBookmarkDraft} from './bookmarkSelection.js';
 import {ChannelPanel} from './ChannelPanel.jsx';
 import {bookmarkChannelSetting, channelTabId, fitsCapture, PRIMARY_CHANNEL_TAB, validSettings} from './channelSettings.js';
-import {fetchSweep} from './receiverApi.js';
+import {fetchBookmark, fetchSweep} from './receiverApi.js';
 import {useChannelReceiver} from './useChannelReceiver.js';
 import {useBandPlayback} from './useBandPlayback.js';
 import {SidebarDivider, savedSidebarWidth} from './SidebarDivider.jsx';
 import {SidebarTabs, SidebarTabPanel} from './SidebarTabs.jsx';
+import {SurveyPanel} from './SurveyPanel.jsx';
 
 const OutputWorkspace = lazy(() => import('./OutputWorkspace.jsx'));
 
@@ -37,7 +39,8 @@ function connectionStatus(latest, frozen, disconnected) {
   if (!latest) return 'Connecting';
   const mode = latest.demo ? 'Demo' : latest.fpga ? 'B210 FPGA' : 'B210';
   if (latest.error) return mode + ' · Retrying';
-  if (frozen) return mode + ' · Trace frozen';
+  if (frozen) return mode + ' · Display paused';
+  if (latest.survey_running) return mode + ' · Survey running';
   return mode + (latest.continuous ? ' · Continuous capture' : ' · Sweeping');
 }
 
@@ -67,8 +70,10 @@ function captureDescription(shown, view) {
   return description;
 }
 
-function detailStatus({latest, shown, frozen, view}, antenna, gain, averages, imageEnabled) {
+function detailStatus({latest, shown, frozen, view, shownView, reviewing}, antenna, gain, averages, imageEnabled) {
   if (!latest) return 'Each trace combines sequential receiver captures.';
+  if (reviewing) return captureDescription(shown, shownView);
+  if (latest.survey_running) return 'The survey has receiver control. The chart shows the last regular capture.';
   if (antenna.pendingValue !== null || (latest.requested_antenna && latest.antenna !== latest.requested_antenna)) {
     return 'Switching RX antenna…';
   }
@@ -85,7 +90,7 @@ function detailStatus({latest, shown, frozen, view}, antenna, gain, averages, im
   if (imageEnabled && latest.continuous) image = ' · Image rejection available in swept views';
   else if (imageEnabled && !shown?.imageSet) image = ' · Waiting for three sweeps';
   else if (shown?.imageSet) image = ' · One result per three sweeps';
-  return captureDescription(shown, view) + image;
+  return captureDescription(shown, shownView) + image;
 }
 
 function bookmarkCaptureRange(bookmark, settings, sweep, running) {
@@ -107,8 +112,46 @@ function bookmarkCaptureRange(bookmark, settings, sweep, running) {
 export default function Dashboard() {
   // Before the first local gesture, use the focus the Python receiver reports on connection.
   const [localView, previewRange] = useState(undefined);
-  const sweep = useSweep(localView);
-  const {latest, shown, view, frozen, disconnected, toggleFreeze, confirmSetting} = sweep;
+  const [archiveTime, setArchiveTime] = useState(null);
+  const sweep = useSweep(localView, archiveTime == null);
+  const {latest, shown, view, shownView, frozen, reviewing, displayHistory, disconnected,
+    toggleFreeze, confirmSetting} = sweep;
+  const archiveBounds = useArchiveBounds(latest?.spectrum_archive);
+  const [archiveHeight, setArchiveHeight] = useState(160);
+  const archiveActive = archiveTime != null && archiveBounds?.first != null;
+  useEffect(() => {
+    if (archiveTime != null && archiveBounds?.first == null) setArchiveTime(null);
+  }, [archiveTime, archiveBounds?.first]);
+  const [viewOnly, setViewOnly] = useState(false);
+  const [inspectionView, setInspectionView] = useState(undefined);
+  const frozenFullBand = frozen && shown?.low === FULL_RANGE[0] && shown?.high === FULL_RANGE[1];
+  const inspecting = viewOnly || reviewing || frozenFullBand || archiveActive;
+  const [captureLow, captureHigh] = archiveActive ? FULL_RANGE : [shown?.low, shown?.high];
+  const captureBounds = useMemo(() => inspecting && captureLow < captureHigh ? [captureLow, captureHigh] : null,
+    [inspecting, captureLow, captureHigh]);
+  const requestedView = inspectionView === undefined ? shownView : inspectionView;
+  const minimum = archiveActive ? 8 * archiveBounds.bin_hz : minimumSpan(shown);
+  const frequencyView = useMemo(() => {
+    if (!captureBounds) return shownView;
+    const [low, high] = requestedView ?? captureBounds;
+    if (high <= captureBounds[0] || low >= captureBounds[1]) {
+      return constrainRange(...captureBounds, minimum, captureBounds);
+    }
+    return constrainRange(low, high, minimum, captureBounds);
+  }, [captureBounds, minimum, requestedView, shownView]);
+  const [plotLow, plotHigh] = frequencyView ?? FULL_RANGE;
+  const {result: archiveView, loading: archiveLoading, error: archiveError} = useArchiveView(
+    archiveActive ? archiveTime : null, plotLow, plotHigh, archiveHeight);
+  const archive = archiveActive ? {
+    bounds: archiveBounds, time: archiveTime, seek: setArchiveTime, loading: archiveLoading, error: archiveError,
+    activityLow: plotLow, activityHigh: plotHigh,
+    shown: archiveView?.header.time, close: () => setArchiveTime(null),
+    waterfall: archiveView?.waterfall,
+    step: direction => {
+      const time = direction < 0 ? archiveView?.header.previous : archiveView?.header.next;
+      if (time != null) setArchiveTime(time);
+    },
+  } : null;
   const band = latest?.band_monitor;
   const bandPlayback = useBandPlayback(band?.revision, band?.archive_id);
   const focus = useFocusRequest();
@@ -131,6 +174,7 @@ export default function Dashboard() {
   const bookmarksToggle = useRef(null);
   const channelToggle = useRef(null);
   const outputToggle = useRef(null);
+  const surveyToggle = useRef(null);
   const workspace = useRef(null);
   const sidebar = useRef(null);
   const focusTab = useRef(null);
@@ -184,6 +228,15 @@ export default function Dashboard() {
     localNavigation.current++;
     previewRange(range);
     focus.request(range, delay);
+  }
+
+  function toggleViewOnly() {
+    if (!viewOnly) setInspectionView(undefined);
+    setViewOnly(!viewOnly);
+  }
+
+  function inspectRange(range) {
+    setInspectionView(sameRange(range, captureBounds) ? null : range);
   }
 
   async function stopListening(full = false) {
@@ -319,7 +372,7 @@ export default function Dashboard() {
     }
     setPanelChoice(null);
     setBookmarksOpened(false);
-    const shortcuts = {bookmarks: bookmarksToggle, channel: channelToggle, output: outputToggle};
+    const shortcuts = {bookmarks: bookmarksToggle, channel: channelToggle, output: outputToggle, survey: surveyToggle};
     shortcuts[activeTab]?.current?.focus();
   }
 
@@ -329,7 +382,7 @@ export default function Dashboard() {
   }
 
   function editBookmark(bookmark = null, selecting = false) {
-    const range = view ?? FULL_RANGE;
+    const range = frequencyView ?? FULL_RANGE;
     setBookmarkDraft({...newBookmarkDraft(bookmark, (range[0] + range[1]) / 2), selecting: selecting || Boolean(bookmark)});
     showPanel('bookmarks');
     setSelectedBookmarks(null);
@@ -358,23 +411,35 @@ export default function Dashboard() {
     {id: 'output', label: 'Output'},
     {id: 'channel', label: 'Channel', disabled: !channel.state?.available},
     {id: 'bookmarks', label: 'Bookmarks'},
+    ...(latest?.survey_available ? [{id: 'survey', label: 'Survey'}] : []),
   ];
 
   return (
     <main>
       <ReceiverControls
         latest={latest} disconnected={disconnected} antenna={antenna} gain={gain} averages={averages}
-        canReset={!channel.pending && (channel.hasActive || band?.enabled || view !== null || Boolean(focus.error))}
+        canReset={!channel.pending && (channel.hasActive || band?.enabled || view !== null
+          || latest?.survey_running || Boolean(focus.error))}
         resetRange={() => (channel.hasActive || band?.enabled) ? stopListening(true) : commitRange(null)}
         outputOpen={activeTab === 'output'} toggleOutput={() => togglePanel('output')} outputToggle={outputToggle}
+        surveyAvailable={Boolean(latest?.survey_available)} surveyOpen={activeTab === 'survey'}
+        toggleSurvey={() => togglePanel('survey')} surveyToggle={surveyToggle}
       />
       <div ref={workspace} className={'spectrum-workspace' + (activeTab ? ' sidebar-open' : '')}
         style={sidebarWidth == null ? undefined : {'--sidebar-width': `${sidebarWidth}px`}}>
       <SpectrumPanel
-        latest={latest} shown={shown} view={view} frozen={frozen} status={connectionStatus(latest, frozen, disconnected)}
-        toggleFreeze={toggleFreeze} previewRange={previewRange} commitRange={commitRange}
-        cancelFocusDelay={focus.cancelDelay} image={image}
-        channel={channel.hasActive || activeTab === 'channel' ? {...channel, selectTab: id => {
+        latest={latest} shown={archiveActive ? archiveView?.frame : shown} view={frequencyView}
+        frozen={frozen || archiveActive} reviewing={reviewing || archiveActive} displayHistory={displayHistory}
+        archive={archive} openArchive={archiveBounds?.last == null ? null : () => {
+          if (frozen) toggleFreeze();
+          const time = frozen ? displayHistory.selected?.time : archiveBounds.last;
+          setArchiveTime(clamp(time ?? archiveBounds.last, archiveBounds.first, archiveBounds.last));
+        }} setArchiveHeight={setArchiveHeight} minimum={minimum}
+        status={archiveActive ? 'Receiver archive' : connectionStatus(latest, frozen, disconnected)} toggleFreeze={toggleFreeze}
+        captureBounds={captureBounds} viewOnly={viewOnly} toggleViewOnly={toggleViewOnly}
+        previewRange={inspecting ? inspectRange : previewRange} commitRange={inspecting ? inspectRange : commitRange}
+        cancelFocusDelay={inspecting ? () => {} : focus.cancelDelay} image={image}
+        channel={!reviewing && !archiveActive && (channel.hasActive || activeTab === 'channel') ? {...channel, selectTab: id => {
           channel.selectTab(id);
           if (activeTab !== 'channel') showPanel('channel', false);
         }} : null}
@@ -426,16 +491,22 @@ export default function Dashboard() {
               selectedIds={selectedBookmarks}
               showAll={() => setSelectedBookmarks(null)} />}
           </SidebarTabPanel>
+          <SidebarTabPanel id="survey" active={activeTab}>
+            {activeTab === 'survey' && <SurveyPanel close={closeSidebar} disabled={channel.hasActive || band?.enabled}
+              openChannel={async id => addBookmarkChannel(await fetchBookmark(id, AbortSignal.timeout(5000)))} />}
+          </SidebarTabPanel>
         </div>
       </div>
       <div className="dashboard-bottom">
         <BandPlayer playback={bandPlayback} />
         <footer>
-          <p id="detail">{error || detailStatus(sweep, antenna, gain, averages, imageEnabled)}</p>
+          <p id="detail">{archiveActive ? (archiveBounds.error || (archiveBounds.dropped
+            ? `${archiveBounds.dropped} archive sweeps missed during recording` : 'Full-band sweep · Power sampled across a scan'))
+            : error || detailStatus({...sweep, shownView: frequencyView}, antenna, gain, averages, imageEnabled)}</p>
           <span className="visually-hidden" role="status">{error}</span>
           <p>Scroll to zoom · Drag to pan · Shift-drag to select a range</p>
           <p>dBFS axis · Drag to pan · Scroll to scale · Double-click to reset</p>
-          <span id="frequency-keys" hidden>Plus and minus to zoom, left and right arrows to pan, Home for full spectrum.</span>
+          <span id="frequency-keys" hidden>Plus and minus to zoom, left and right arrows to pan, Home for the {inspecting ? 'captured band' : 'full spectrum'}.</span>
           <span id="power-keys" hidden>Plus and minus to scale, up and down arrows to pan, Home to reset.</span>
         </footer>
       </div>

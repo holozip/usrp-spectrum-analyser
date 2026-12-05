@@ -104,17 +104,21 @@ class BookmarkStore:
 
     def create(self, value):
         value = validate_bookmark(value)
+        with self.lock, self.connection:
+            return self.get(self.insert(value))
+
+    def insert(self, value):
+        """Insert validated data inside the caller's locked transaction."""
         now = datetime.now(timezone.utc).isoformat()
         identifier = str(uuid4())
-        with self.lock, self.connection:
-            self.connection.execute("""INSERT INTO bookmarks
-                (id, frequency_hz, title, modulation, notes, created_at, updated_at, bandwidth_hz, tag)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                                     (identifier, value["frequency_hz"], value["title"],
-                                      value["modulation"], value["notes"], now, now,
-                                      value["bandwidth_hz"], value["tag"]))
-            self.connection.execute("UPDATE bookmark_revision SET value = value + 1")
-            return self.get(identifier)
+        self.connection.execute("""INSERT INTO bookmarks
+            (id, frequency_hz, title, modulation, notes, created_at, updated_at, bandwidth_hz, tag)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                (identifier, value["frequency_hz"], value["title"],
+                                 value["modulation"], value["notes"], now, now,
+                                 value["bandwidth_hz"], value["tag"]))
+        self.connection.execute("UPDATE bookmark_revision SET value = value + 1")
+        return identifier
 
     def update(self, identifier, value):
         changes = validate_bookmark(value, partial=True)

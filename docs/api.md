@@ -11,6 +11,14 @@ avoid DC and filter-edge artefacts. An acknowledgement is not proof that a
 matching capture has completed. Compare `focus` with `capture_focus` in
 `GET /api/sweep` before interpreting a newly tuned trace.
 
+## Full-band spectrum archive
+
+`GET /api/sweep` advertises `spectrum_archive` when native full-band recording is enabled. `GET /api/spectrum-archive` returns `first` and `last` sweep timestamps in Unix milliseconds, native `bin_hz`, `bytes`, `limit`, `dropped`, and `error`.
+
+`GET /api/spectrum-archive/view?time=…&low=…&high=…&rows=…&width=…` selects the nearest sweep and up to 1,024 visible waterfall rows. `low` and `high` are in Hz and `width` is capped at 1,024 columns. The response starts with a little-endian unsigned 32-bit JSON header length, then the UTF-8 header, `trace_count` power bytes, and `rows × width` waterfall power bytes in newest-first row order. `trace_low` is the first bin edge and `trace_step` is its spacing in Hz. `time`, `previous`, and `next` are sweep timestamps. Power byte zero represents missing coverage. Other values represent dBFS plus 201.
+
+`GET /api/spectrum-archive/activity?low=…&high=…` returns `points` in retained minute order and the count of closed minutes still `pending`. Each point is `[minute_start_ms, strongest_rise_db, sweep_time_ms]` for the requested frequency range. Rises compare the same frequency bin in consecutive measured sweeps, with comparisons across gaps omitted. A measured minute with no rise has a value of zero. A minute without indexed in-band data is absent. The activity index retains the exact timestamp of the winning sweep.
+
 ## Bookmarks
 
 Bookmarks are shared, persistent receiver-side records. Saving, editing and
@@ -603,4 +611,54 @@ decoded channel. The same endpoint can be saved to disk with `curl -o`.
 ```bash
 curl --no-buffer --fail 'http://127.0.0.1:8000/api/listen/vhf-qpsk.pcapng?live=1' |
   wireshark -X lua_script:scripts/orbit-ln.lua -k -i -
+```
+
+## Autonomous survey
+
+The application surveys 70 MHz–6 GHz by default with overlapping receiver hops.
+The default paired 56 MS/s setup also samples the shifted hop plans. Each
+candidate is checked individually through physical LO retunes. The report
+includes the actual LO and DSP frequency, peak evidence at the candidate and
+predicted image frequencies, and overloaded or incomplete hop coverage.
+The detector groups sustained broadband energy before ranking narrow peaks.
+Each hop admits up to 32 candidates. `candidate_limit_exceeded` records
+additional detections in the same hop.
+Receiver-specific sensitivity and intermittent activity affect what appears in
+any given survey. Wide or weak signals can remain unresolved.
+
+| Method | Route | Result |
+| --- | --- | --- |
+| GET | `/api/survey` | Current job state, `id`, captured and total hop counts, current target, and candidate counts. |
+| GET | `/api/survey/report` | Run settings, coverage and a page of candidates with observations. Pass `after` with a prior `next_after`, `limit` from 1 to 200, `run` for a saved run ID, or `coverage=0` to omit the hop list. |
+| POST | `/api/survey` | Control one survey with a JSON action object. |
+
+| Action | Additional fields | Behavior |
+| --- | --- | --- |
+| `start` | Optional `low_hz`, `high_hz`, `threshold_db` (8–35, default 13), `save_bookmarks` (boolean, default false) | Start a new job. Stop active channels and Air Band Monitor first. |
+| `pause` | None | Checkpoint the current job and return the receiver to the manual view. |
+| `resume` | None | Continue the current paused job with its original antenna, gain, averages and receiver setup. |
+| `prioritize` | `candidate_id` | Advance an already queued candidate. |
+| `try_decoder` | `candidate_id`, `mode`, optional integer `frequency_hz` | Queue a bounded trial on verified RF. Modes are `wfm_stereo`, `dab`, `acars`, `telemetry`, `zigbee_100k`, `fsk_4800`, `fsk_2000`, and `ramses`. Resume if the job was paused or complete. |
+| `save` | `candidate_id` | Save or return the bookmark ID associated with a verified candidate. Repeat calls reuse an existing matching bookmark. |
+
+`verified` requires detections at a fixed RF frequency in clean captures at two
+or more distinct LO settings. `mirror` requires a stronger plausible parent
+and a matching moving image. `unresolved` means the retune evidence remained
+insufficient after a bounded revisit. `duplicate` links a repeat detection to
+the same identified FM station. `overlap` links a weak, narrower detection to
+stronger FM in the same passband for review. Trial captures can confirm broadcast FM,
+DAB or supported packet modes where sufficient valid frames arrive. Automatic
+trials cover broadcast FM and probable DAB widths. A verified signal with
+unknown modulation gets an IQ recall preset. Manual receiver changes pause the
+job. Surveys and their bookmark links persist in the bookmark SQLite file, with
+interrupted jobs reopening in the paused state.
+
+Start a review-only broadcast FM pilot through the same interface the dashboard
+uses.
+
+```bash
+curl --fail-with-body http://127.0.0.1:8000/api/survey \
+  -H 'Content-Type: application/json' \
+  --data '{"action":"start","low_hz":87500000,"high_hz":108000000}'
+curl --fail-with-body 'http://127.0.0.1:8000/api/survey/report?coverage=0&limit=20'
 ```

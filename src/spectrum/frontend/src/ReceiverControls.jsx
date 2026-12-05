@@ -137,7 +137,7 @@ export function antennaLabel(value) {
 }
 
 export function ReceiverControls({latest, disconnected, antenna, gain, averages, canReset, resetRange,
-  outputOpen, toggleOutput, outputToggle}) {
+  outputOpen, toggleOutput, outputToggle, surveyAvailable, surveyOpen, toggleSurvey, surveyToggle}) {
   return (
     <div className="receiver-controls">
       <header>
@@ -163,6 +163,8 @@ export function ReceiverControls({latest, disconnected, antenna, gain, averages,
           <button id="full-spectrum" type="button" disabled={!canReset} onClick={resetRange}>Full spectrum</button>
           <button id="output-toggle" type="button" ref={outputToggle} aria-expanded={outputOpen}
             aria-controls="output-tabpanel" onClick={toggleOutput}>Output</button>
+          {surveyAvailable && <button type="button" ref={surveyToggle} aria-expanded={surveyOpen}
+            aria-controls="survey-tabpanel" onClick={toggleSurvey}>Survey</button>}
         </div>
       </header>
     </div>

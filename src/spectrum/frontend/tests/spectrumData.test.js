@@ -55,6 +55,19 @@ test('a completed image set preserves all four sources and each raw peak trace',
   assert.deepEqual([...selectSpectrumData(complete, null, 'B', false, true).values], [-70, -76]);
 });
 
+test('the image overview keeps the original bin boundaries when reusing aligned levels', () => {
+  const groups = 64;
+  const detailCount = groups * 384;
+  const baseline = Array(detailCount).fill(-100);
+  const rejected = [...baseline];
+  rejected[383] = -25;
+  rejected[384] = -55;
+  const frame = {trace: Array(groups).fill(-100), detail_count: detailCount, image_set: true};
+  const result = decodeDetail(frame, packet(baseline, rejected, baseline, baseline));
+  assert.deepEqual([...result.imageSet.rejected.trace.slice(0, 3)], [-25, -55, -100]);
+  assert.deepEqual([...result.imageSet.rejected.levels[0].slice(383, 385)], [-25, -55]);
+});
+
 test('truncated binary detail is rejected before it can replace a valid trace', () => {
   const frame = {trace: [0, 0], detail_count: 4, peaks: true};
   assert.throws(() => decodeDetail(frame, packet([1, 2, 3, 4])), /Unexpected spectrum detail size/);

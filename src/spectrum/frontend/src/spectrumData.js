@@ -8,6 +8,7 @@ export const AIRBAND_RANGE = [117_975_000, 137_000_000];
 
 const DISPLAY_BINS = 4096;
 const BINS_PER_OVERVIEW = 384;
+const BIN_RESOLUTION_FORMAT = new Intl.NumberFormat(undefined, {maximumFractionDigits: 2});
 
 export function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
@@ -51,11 +52,11 @@ export function minimumSpan(frame) {
 }
 
 // A null range tells the receiver to use its full sweep plan.
-export function constrainRange(low, high, minSpan) {
-  const [bandLow, bandHigh] = FULL_RANGE;
+export function constrainRange(low, high, minSpan, limits = FULL_RANGE) {
+  const [bandLow, bandHigh] = limits;
   const bandSpan = bandHigh - bandLow;
   const span = clamp(high - low, Math.min(minSpan, bandSpan), bandSpan);
-  if (span === bandSpan) return null;
+  if (span === bandSpan) return sameRange(limits, FULL_RANGE) ? null : limits;
   const start = clamp((low + high - span) / 2, bandLow, bandHigh - span);
   return [start, start + span];
 }
@@ -79,7 +80,11 @@ function groupPeaks(values, size) {
 function zoomLevels(bins) {
   const levels = [bins];
   while (bins.length > DISPLAY_BINS && bins.length % 2 === 0) {
-    bins = groupPeaks(bins, 2);
+    const grouped = new Float32Array(bins.length / 2);
+    for (let index = 0; index < grouped.length; index++) {
+      grouped[index] = Math.max(bins[index * 2], bins[index * 2 + 1]);
+    }
+    bins = grouped;
     levels.push(bins);
   }
   return levels;
@@ -117,10 +122,12 @@ export function decodeDetail(frame, buffer) {
   const peakLevels = frame.peaks ? zoomLevels(takeBins()) : null;
 
   function readImageTrace(hasPeaks) {
-    const bins = takeBins();
+    const levels = zoomLevels(takeBins());
+    // Reuse the coarsest grouping that still aligns with every overview bin.
+    const aligned = levels.findLast(bins => bins.length % groups === 0);
     return {
-      trace: groupPeaks(bins, length / groups),
-      levels: zoomLevels(bins),
+      trace: groupPeaks(aligned, aligned.length / groups),
+      levels,
       peakLevels: hasPeaks ? zoomLevels(takeBins()) : null,
     };
   }
@@ -153,17 +160,13 @@ export function selectSpectrumData(frame, view, source, waitingForImage, peakHol
     bins.length * (high - low) / (dataHigh - dataLow) <= DISPLAY_BINS) : -1;
   const values = level >= 0 ? trace.levels[level] : trace?.trace ?? [];
   const peaks = !rejected && peakHold && level >= 0 ? trace.peakLevels?.[level] : null;
-  const waterfallLevels = trace?.waterfallLevels;
-  const waterfallValues = waterfallLevels
-    ? (level >= 0 ? waterfallLevels[level] : groupPeaks(waterfallLevels[0], waterfallLevels[0].length / values.length))
-    : values;
-  return {low, high, dataLow, dataHigh, leg, rejected, values, peaks, waterfallValues};
+  return {low, high, dataLow, dataHigh, leg, rejected, values, peaks};
 }
 
 export function spectrumReadout({low, high, dataLow, dataHigh, values}, view, cursor) {
   const binWidth = (dataHigh - dataLow) / values.length;
   const resolution = view && values.length
-    ? (binWidth / 1000).toLocaleString(undefined, {maximumFractionDigits: 2}) + ' kHz/bin'
+    ? BIN_RESOLUTION_FORMAT.format(binWidth / 1000) + ' kHz/bin'
     : '';
   if (cursor == null || cursor < 0 || cursor > 1 || !values.length) return resolution;
 
